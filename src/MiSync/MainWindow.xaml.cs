@@ -1,0 +1,347 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Diagnostics;
+using MiSync.Core.Mount;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using Shape = System.Windows.Shapes.Shape;
+using System.Windows.Media.Imaging;
+using MiSync.Core.Cloud;
+using MiSync.Core.Sync;
+
+namespace MiSync;
+
+public partial class MainWindow : Window
+{
+    private static readonly string PreviousHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MiSync");
+    private ICloudDrive? drive;
+    private MountedDrive? mounted;
+    private CancellationTokenSource? login, syncing;
+    private SyncRunner? runner;
+    private Task? active;
+    private bool closing;
+    private IReadOnlyList<SyncIssue> issues = [];
+    private int uploaded, recycled;
+    private int downloads;
+    private int itemCount;
+    private const string Ok = "SystemFillColorSuccessBrush";
+    private const string Busy = "AccentFillColorDefaultBrush";
+    private const string Warning = "SystemFillColorCautionBrush";
+
+    private readonly Action startLogin;
+    private readonly Action openCloudFolder;
+
+    public MainWindow() : this(null, null) { }
+
+    internal MainWindow(Action? startLogin, Action? openCloudFolder)
+    {
+        this.startLogin = startLogin ?? BeginLogin;
+        this.openCloudFolder = openCloudFolder ?? OpenCloudFolder;
+        InitializeComponent();
+        AppVersion.Text = "v" + typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (tray != null || closing) return;
+        CreateTray();
+        startLogin();
+    }
+
+    private void SetStatus(string text, string brushKey = "TextFillColorTertiaryBrush")
+    {
+        Status.Text = text;
+        StatusDot.SetResourceReference(Shape.FillProperty, brushKey);
+        if (tray != null) tray.Text = Title + " · " + text;
+    }
+
+    private void SetStep(string heading, string message)
+    {
+        Step.ToolTip = Step.Text = heading;
+        Detail.ToolTip = Detail.Text = message;
+    }
+
+    private void RefreshClick(object sender, RoutedEventArgs e) => startLogin();
+
+    private async void BeginLogin()
+    {
+        login?.Cancel();
+        using var request = new CancellationTokenSource();
+        login = request;
+        Qr.Source = null;
+        QrMessage.Text = "正在获取二维码…";
+        QrHint.Visibility = QrLoading.Visibility = Visibility.Visible;
+        Refresh.IsEnabled = false;
+        SetStatus("等待登录");
+        try
+        {
+            var signedIn = await XiaomiDrive.SignInAsync(bytes =>
+            {
+                using var stream = new MemoryStream(bytes);
+                var image = new BitmapImage();
+                image.BeginInit();
+                image.CacheOption = BitmapCacheOption.OnLoad;
+                image.StreamSource = stream;
+                image.EndInit();
+                image.Freeze();
+                Dispatcher.InvokeAsync(() =>
+                {
+                    if (login != request || closing) return;
+                    Qr.Source = image;
+                    QrHint.Visibility = Visibility.Collapsed;
+                    Refresh.IsEnabled = true;
+                    SetStatus("等待扫码", Busy);
+                });
+            }, request.Token);
+            if (login != request || closing)
+            {
+                signedIn.Dispose();
+                return;
+            }
+            ShowSync(signedIn, PreviousHome);
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (login == request && !closing) LoginError(Describe(ex));
+        }
+        finally
+        {
+            if (login == request) login = null;
+        }
+    }
+
+    private static string Describe(Exception error) => error switch
+    {
+        HttpRequestException => "连接小米服务失败，请检查网络后重试。",
+        OperationCanceledException => "请求超时，请稍后重试。",
+        CloudLoginRequiredException or IOException or InvalidDataException or UnauthorizedAccessException => error.Message,
+        _ => "无法完成操作，请检查网络和文件夹权限后重试。"
+    };
+
+    private void LoginError(string message)
+    {
+        Qr.Source = null;
+        QrHint.Visibility = Visibility.Visible;
+        QrLoading.Visibility = Visibility.Collapsed;
+        Refresh.IsEnabled = true;
+        QrMessage.Text = message;
+        SetStatus("待重新登录", Warning);
+    }
+
+    internal void ShowSync(ICloudDrive signedIn, string settingsHome)
+    {
+        drive = signedIn;
+        Qr.Source = null;
+        LoginPage.Visibility = Visibility.Collapsed;
+        SignOut.Visibility = Visibility.Visible;
+        string id = drive!.AccountId;
+        Account.Text = "小米账号  " + (id.Length >= 5 ? "•••• " + id[^4..] : "••••");
+        Footnote.Text = "关闭窗口后，小米云盘PC会在托盘继续运行。";
+        uploaded = downloads = itemCount = recycled = 0;
+        ChooseFolder(new SyncLocation(id, settingsHome));
+    }
+
+    private void StartMount(string? fallback = null)
+    {
+        if (confirmed == null || drive == null || syncing != null || closing) return;
+        active = RunAsync(drive, confirmed, fallback);
+    }
+
+    private void StartStopClick(object sender, RoutedEventArgs e)
+    {
+        if (syncing == null) { StartMount(); return; }
+        StartStop.IsEnabled = SyncNow.IsEnabled = OpenDrive.IsEnabled = false;
+        SetStatus("正在断开");
+        syncing.Cancel();
+    }
+
+    private void OpenDriveClick(object sender, RoutedEventArgs e) => openCloudFolder();
+
+    private void OpenCloudFolder()
+    {
+        if (closing || mounted == null || !OpenDrive.IsEnabled) return;
+        try
+        {
+            var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, ArgumentList = { mounted.ShellPath } });
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException)
+        {
+            RestoreWindow();
+            MessageBox.Show(this, "无法打开资源管理器，请在左侧导航栏选择「小米云盘」。", "打开云盘");
+        }
+    }
+
+    private async Task RunAsync(ICloudDrive account, string parent, string? fallback)
+    {
+        using var control = new CancellationTokenSource();
+        syncing = control;
+        bool Current() => syncing == control && !control.IsCancellationRequested && !closing;
+        ChangeFolder.IsEnabled = false;
+        bool reconnect = false;
+        bool connected = false;
+        string? loginError = null;
+        SyncNow.IsEnabled = StartStop.IsEnabled = OpenDrive.IsEnabled = false;
+        StartStop.Content = "断开云盘";
+        Location.Text = "正在连接文件资源管理器…";
+        ShowIssues([]);
+        SetStatus("连接中", Busy);
+        SetStep("正在连接云盘", "正在准备本地占位文件…");
+
+        var activity = new Progress<string>(message =>
+        {
+            if (!Current()) return;
+            if (message.StartsWith("已下载 ", StringComparison.Ordinal)) downloads++;
+            SetStep(message, $"本次运行已上传 {uploaded} 个，下载 {downloads} 个");
+        });
+        MountedDrive? session = null;
+        try
+        {
+            var location = folders!;
+            var previous = StringComparer.OrdinalIgnoreCase.Equals(saved, parent) ? PreviousHome : SyncLocation.Home(saved);
+            session = new MountedDrive(SyncLocation.Home(parent), account, ((IProgress<string>)activity).Report, previous);
+            await Task.Run(() =>
+            {
+                location.Validate(parent);
+                session.Connect();
+                control.Token.ThrowIfCancellationRequested();
+                if (!StringComparer.OrdinalIgnoreCase.Equals(location.Load(), parent)) location.Save(parent);
+            }, control.Token);
+            saved = parent;
+            connected = true;
+            ChangeFolder.IsEnabled = true;
+            control.Token.ThrowIfCancellationRequested();
+            mounted = session;
+            Location.Text = "资源管理器左侧  ›  小米云盘";
+            StartStop.IsEnabled = OpenDrive.IsEnabled = SyncNow.IsEnabled = true;
+            SetStatus("已连接", Ok);
+            SetStep("正在读取云端目录", "只读取文件信息，首次加载可能需要一点时间。");
+            runner = new SyncRunner(session, session.Root);
+            var progress = new Progress<SyncProgress>(p =>
+            {
+                if (Current()) SetStep($"正在核对第 {p.Scanned} 项", p.RelativePath);
+            });
+            var completed = new Progress<SyncResult>(r =>
+            {
+                if (!Current()) return;
+                uploaded += r.ToCloud;
+                recycled += r.Recycled;
+                if (r.FullScan) itemCount = r.Scanned;
+                if (r.FullScan || r.Issues.Count > 0) ShowIssues(r.Issues);
+                SetStatus(issues.Count > 0 ? "部分未同步" : "已连接", issues.Count > 0 ? Warning : Ok);
+                SetStep($"{DateTime.Now:HH:mm:ss}  ·  " + (issues.Count > 0 ? "有未同步项目" : "云盘已就绪"),
+                    $"上次全盘核对 {itemCount} 项  ·  上传 {uploaded} 个  ·  下载 {downloads} 个" + (recycled > 0 ? $"  ·  移入回收站 {recycled} 个" : ""));
+            });
+            var retrying = new Progress<string>(s =>
+            {
+                if (!Current()) return;
+                SetStatus("等待重试", Warning);
+                SetStep("网络连接中断", s);
+            });
+            await runner.RunAsync(progress, completed, retrying, control.Token);
+        }
+        catch (OperationCanceledException) when (control.IsCancellationRequested)
+        {
+            SetStatus("已断开");
+            SetStep("云盘已断开", "重新连接后可继续访问云端文件。");
+        }
+        catch (CloudLoginRequiredException ex) { loginError = ex.Message; }
+        catch (Exception ex)
+        {
+            if (closing) return;
+            reconnect = true;
+            SetStatus("连接失败", Warning);
+            SetStep("云盘连接已停止", Describe(ex));
+            RestoreWindow();
+        }
+        finally
+        {
+            mounted = null;
+            runner = null;
+            OpenDrive.IsEnabled = SyncNow.IsEnabled = StartStop.IsEnabled = false;
+            try { if (session != null) await Task.Run(session.Dispose); }
+            catch (Exception ex) { SetStep("未能完全断开云盘", Describe(ex)); }
+            syncing = null;
+            ChangeFolder.IsEnabled = StartStop.IsEnabled = true;
+            SignOut.IsEnabled = !switching;
+            StartStop.Content = "连接云盘";
+            Location.Text = reconnect ? "未能连接云盘，请重试" : "云盘已断开";
+        }
+        if (!connected && reconnect && !closing && !control.IsCancellationRequested)
+        {
+            string error = Detail.Text;
+            confirmed = fallback;
+            if (fallback == null)
+            {
+                ShowFolderPage();
+                PreviewFolder(parent);
+                FolderHint.ToolTip = FolderHint.Text = error;
+            }
+            else
+            {
+                ShowDashboard();
+                StartMount();
+                ShowFolderPage();
+                PreviewFolder(parent);
+                FolderHint.ToolTip = FolderHint.Text = "切换失败，正在重新连接原位置。" + error;
+            }
+        }
+        if (loginError != null && !closing)
+        {
+            ResetLogin();
+            LoginError(loginError);
+            RestoreWindow();
+        }
+    }
+
+    private void SyncNowClick(object sender, RoutedEventArgs e) => runner?.RequestFullSync();
+
+    private void ShowIssues(IReadOnlyList<SyncIssue> list)
+    {
+        issues = list;
+        Issues.Visibility = SyncPage.Visibility == Visibility.Visible && list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Issues.Content = $"{list.Count} 项未同步";
+    }
+
+    private void IssuesClick(object sender, RoutedEventArgs e)
+    {
+        var message = string.Join("\n\n", issues.Take(8).Select(x => $"{x.RelativePath}\n{x.Message}"));
+        if (issues.Count > 8) message += $"\n\n另有 {issues.Count - 8} 项。";
+        MessageBox.Show(this, message, "未同步的文件", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void ResetLogin()
+    {
+        (drive as IDisposable)?.Dispose();
+        drive = null;
+        folders = null;
+        confirmed = null;
+        FolderPage.Visibility = Visibility.Collapsed;
+        ShowIssues([]);
+        LoginPage.Visibility = Visibility.Visible;
+        SyncPage.Visibility = SignOut.Visibility = Issues.Visibility = Visibility.Collapsed;
+        Footnote.Text = "非官方客户端 · 仅在本次运行中保留登录状态";
+    }
+
+    private async void SignOutClick(object sender, RoutedEventArgs e)
+    {
+        if (closing || drive == null) return;
+        if (syncing != null)
+        {
+            ChangeFolder.IsEnabled = SignOut.IsEnabled = false;
+            StartStopClick(sender, e);
+            if (active != null) await active;
+            if (closing || drive == null) return;
+        }
+        ResetLogin();
+        RestoreWindow();
+        startLogin();
+    }
+
+}

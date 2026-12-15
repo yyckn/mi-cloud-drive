@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/MiSync.Core/MiSync.Core.csproj" />
+  <Project Path="src/MiSync/MiSync.csproj" />
+  <Project Path="tests/MiSync.Tests/MiSync.Tests.csproj" />
+  <Project Path="tests/MiSync.DesktopTests/MiSync.DesktopTests.csproj" />
+</Solution>

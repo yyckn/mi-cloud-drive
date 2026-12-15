@@ -1,0 +1,324 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Channels;
+using MiSync.Core.Cloud;
+using MiSync.Core.Mount;
+using MiSync.Core.Sync;
+
+namespace MiSync.Tests;
+
+internal static class MountedDriveTests
+{
+    private const string Remote = "云端.bin", NewFile = "本地.bin", DirectoryName = "新建目录", Child = "child.bin";
+
+    public static async Task RunAsync()
+    {
+        string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            $"MiSync-MountTest-{Guid.NewGuid():N}");
+        Require(!Directory.Exists(home), "Unexpected test directory collision.");
+        Directory.CreateDirectory(home);
+        var cloud = new Store();
+        await TestLocationAsync(home);
+        cloud.Write("0", Remote, "original");
+        string? root = null;
+        Guid sidebar;
+        try
+        {
+            using (var drive = new MountedDrive(home, cloud, Console.WriteLine))
+            {
+                root = drive.Root;
+                drive.Connect();
+                sidebar = drive.NamespaceId;
+                Require(drive.PathInExplorer == root, "Sidebar should use the actual cloud folder.");
+                var first = await drive.SyncAsync();
+                Check(first);
+                string path = Path.Combine(drive.PathInExplorer, Remote);
+                Require(File.Exists(path) && Placeholders.Inspect(path).IsPartial && cloud.Downloads == 0,
+                    "First index must discover the file without reading it.");
+                await ReadFromExplorerAsync(path, "original");
+                Require(cloud.Downloads == 1 && !Placeholders.Inspect(path).IsPartial, "On-demand read failed.");
+                cloud.Write("0", Remote, "after remote edit");
+                Check(await drive.SyncAsync());
+                Require(Placeholders.Inspect(path).IsPartial && cloud.Downloads == 1, "Refresh downloaded content.");
+            }
+
+            using (var drive = new MountedDrive(home, cloud, Console.WriteLine))
+            {
+                drive.Connect();
+                Require(drive.Root == root && drive.NamespaceId == sidebar, "Reconnect changed the folder or sidebar ID.");
+                string path = Path.Combine(drive.PathInExplorer, Remote);
+                // Reconnect must be usable with the persisted catalog before a new listing finishes.
+                await ReadFromExplorerAsync(path, "after remote edit");
+                Require(cloud.Downloads == 2, "The persisted catalog did not hydrate a cloud edit.");
+                await WatchAsync(drive, cloud);
+            }
+        }
+        finally
+        {
+            if (root != null && Directory.Exists(root))
+            {
+                CloudConnection.Unregister(root);
+                File.Delete(Path.Combine(root, Remote));
+                File.Delete(Path.Combine(root, NewFile));
+                if (Directory.Exists(Path.Combine(root, DirectoryName))) File.Delete(Path.Combine(root, DirectoryName, Child));
+                string nested = Path.Combine(root, DirectoryName);
+                if (Directory.Exists(nested)) Directory.Delete(nested);
+                Directory.Delete(root);
+                var account = Path.GetDirectoryName(root)!;
+                File.Delete(Path.Combine(account, "catalog.json"));
+                Directory.Delete(account);
+            }
+            var drives = Path.Combine(home, "Drives");
+            if (Directory.Exists(drives)) Directory.Delete(drives);
+            Directory.Delete(home);
+        }
+    }
+
+    private static async Task TestLocationAsync(string home)
+    {
+        var store = new Store();
+        var location = new SyncLocation(store.AccountId, home);
+        var other = new SyncLocation("../another", home);
+        var alternate = Directory.CreateDirectory(Path.Combine(home, "alternate")).FullName;
+        var marker = Path.Combine(home, "unrelated.txt");
+        File.WriteAllText(marker, "outside sync");
+        store.Write("0", Remote, "cached");
+        void Reject(string path)
+        {
+            try { location.Validate(path); }
+            catch (IOException) { return; }
+            throw new Exception("Unexpectedly accepted " + path);
+        }
+        try
+        {
+            Require(other.Root(home) != location.Root(home), "account isolation");
+            Reject(Path.Combine(home, "absent"));
+            Reject(@"\\server\share");
+            Directory.CreateDirectory(location.Root(home));
+            string file = Path.Combine(location.Root(home), "private.txt");
+            File.WriteAllText(file, "unrelated");
+            Reject(home);
+            File.Delete(file);
+            string? previous = null;
+            foreach (string parent in new[] { home, alternate, home })
+            {
+                location.Validate(parent);
+                using var mount = new MountedDrive(SyncLocation.Home(parent), store, Console.WriteLine, previous);
+                Require(location.Root(parent) == mount.Root, "Preview must match real folder");
+                mount.Connect();
+                Reject(mount.Root);
+                location.Save(parent);
+                Require(new SyncLocation(store.AccountId, home).Load() == parent &&
+                    other.Load() == SyncLocation.DefaultParent, "Settings leaked between accounts");
+                Check(await mount.SyncAsync());
+                await ReadFromExplorerAsync(Path.Combine(mount.Root, Remote), "cached");
+                Require(store.Uploads == 0 && store.Downloads == 1, "Unexpected upload or redundant download");
+                previous = SyncLocation.Home(parent);
+            }
+            Console.WriteLine("PASS folder switching, account isolation, cache reuse, nested and unrelated folder protection");
+        }
+        finally
+        {
+            foreach (string parent in new[] { home, alternate })
+            {
+                if (Directory.Exists(location.Root(parent))) CloudConnection.Unregister(location.Root(parent));
+                if (Directory.Exists(SyncLocation.Home(parent))) Directory.Delete(SyncLocation.Home(parent), true);
+            }
+            Directory.Delete(alternate);
+            File.Delete(marker);
+            if (Directory.Exists(Path.Combine(home, "Locations"))) Directory.Delete(Path.Combine(home, "Locations"), true);
+        }
+    }
+
+    private static async Task WatchAsync(MountedDrive drive, Store cloud)
+    {
+        var runner = new SyncRunner(drive, drive.Root);
+        var reports = Channel.CreateUnbounded<SyncResult>();
+        using var stop = new CancellationTokenSource();
+        var running = runner.RunAsync(new Progress<SyncProgress>(),
+            new Reporter(result => reports.Writer.TryWrite(result)), new Progress<string>(), stop.Token);
+        async Task WaitForUploadAsync()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (true)
+            {
+                var result = await reports.Reader.ReadAsync(timeout.Token);
+                Check(result);
+                if (result.ToCloud > 0) return;
+            }
+        }
+        try
+        {
+            Check(await reports.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
+            string remote = Path.Combine(drive.PathInExplorer, Remote);
+            await File.WriteAllTextAsync(remote, "edited locally");
+            await WaitForUploadAsync();
+            Require(cloud.Read("0", Remote) == "edited locally", "Editing a hydrated file did not upload.");
+
+            string local = Path.Combine(drive.PathInExplorer, NewFile);
+            await File.WriteAllTextAsync(local, "new file");
+            await WaitForUploadAsync();
+            Require(cloud.Read("0", NewFile) == "new file" && Placeholders.Inspect(local).IsInSync,
+                "A new file did not upload or convert.");
+            async Task ReleaseAsync(string file, string expected)
+            {
+                using var attrib = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "attrib.exe"))
+                {
+                    UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
+                    ArgumentList = { "+U", "-P", file }
+                })!;
+                await attrib.WaitForExitAsync();
+                Require(attrib.ExitCode == 0, "Windows rejected the unpin request");
+                for (int i = 0; i < 50 && !Placeholders.Inspect(file).IsPartial; i++) await Task.Delay(100);
+                Require(Placeholders.Inspect(file) is { IsPartial: true, IsInSync: true },
+                    "Unpinned file is still resident.");
+                await ReadFromExplorerAsync(file, expected);
+                Check(await drive.SyncAsync());
+                Require(!Placeholders.Inspect(file).IsPartial, "A later poll discarded a fresh download.");
+            }
+            await ReleaseAsync(remote, "edited locally");
+            await ReleaseAsync(local, "new file");
+            Console.WriteLine("PASS Windows unpin, eviction and on-demand reopen after upload");
+            await File.WriteAllTextAsync(local, "new file updated");
+            await WaitForUploadAsync();
+            Require(cloud.Read("0", NewFile) == "new file updated", "Editing a converted file did not upload.");
+
+            string dir = Directory.CreateDirectory(Path.Combine(drive.PathInExplorer, DirectoryName)).FullName;
+            await File.WriteAllTextAsync(Path.Combine(dir, Child), "nested");
+            await WaitForUploadAsync();
+            Require(cloud.Read(cloud.Folder(DirectoryName), Child) == "nested" && cloud.Uploads == 4,
+                "Nested creation failed or a file was transferred twice.");
+            File.Delete(local);
+            File.Delete(Path.Combine(dir, Child));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            while (Volatile.Read(ref cloud.Recycled) < 2)
+                Check(await reports.Reader.ReadAsync(timeout.Token));
+            Check(await drive.SyncAsync());
+            Require(!File.Exists(local) && !File.Exists(Path.Combine(dir, Child)) && cloud.Recycled == 2,
+                "Deleted files reappeared after reconciliation");
+            cloud.Write("0", NewFile, "online only");
+            Check(await drive.SyncAsync());
+            await Task.Delay(650);
+            Require(Placeholders.Inspect(local).IsPartial, "Test expected an online-only file");
+            File.Delete(local);
+            while (Volatile.Read(ref cloud.Recycled) < 3) Check(await reports.Reader.ReadAsync(timeout.Token));
+            Check(await drive.SyncAsync());
+            Require(!File.Exists(local) && cloud.Uploads == 4, "Placeholder reappeared or was uploaded");
+            Console.WriteLine("PASS watcher soft deletes uploaded, nested and online-only files");
+
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await running.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+
+        string remotePath = Path.Combine(drive.Root, Remote);
+        File.Delete(remotePath);
+        Check(await drive.SyncAsync());
+        Require(File.Exists(remotePath) && cloud.Recycled == 3, "Missing file alone caused cloud deletion");
+        ((IDeleteEvents)drive).OnRemoved(Remote);
+        File.Delete(remotePath);
+        cloud.Write("0", Remote, "changed before delete");
+        await Task.Delay(400);
+        Require((await drive.SyncAsync()).Issues.Count > 0 && cloud.Recycled == 3, "Deleted changed cloud file");
+        Check(await drive.SyncAsync());
+        await ReadFromExplorerAsync(remotePath, "changed before delete");
+        Console.WriteLine("PASS missing file and remote version conflict protection");
+
+        // Make both changes while the watcher is stopped so neither side can win a timing race.
+        cloud.Write("0", Remote, "server version");
+        string path = Path.Combine(drive.PathInExplorer, Remote);
+        await File.WriteAllTextAsync(path, "local version");
+        var conflict = await drive.SyncAsync();
+        Require(conflict.Conflicts == 1 && conflict.ToCloud == 0 &&
+            File.ReadAllText(path) == "local version" && cloud.Read("0", Remote) == "server version",
+            "Diverging edits were not preserved.");
+    }
+
+    private static async Task ReadFromExplorerAsync(string path, string expected)
+    {
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,
+            @"WindowsPowerShell\v1.0\powershell.exe"))
+        {
+            CreateNoWindow = true, UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden,
+            RedirectStandardOutput = true, ArgumentList = { "-WindowStyle", "Hidden", "-NoProfile",
+                "-NonInteractive", "-Command", "[IO.File]::ReadAllText($env:MISYNC_SAMPLE)" }
+        };
+        start.Environment["MISYNC_SAMPLE"] = path;
+        using var process = Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); }
+        catch (TimeoutException)
+        {
+            if (!process.HasExited) process.Kill();
+            throw;
+        }
+        Require(process.ExitCode == 0 && (await output).Trim() == expected, "Wrong content on the mounted drive.");
+    }
+
+    private static void Require(bool ok, string message)
+    {
+        if (!ok) throw new InvalidOperationException(message);
+    }
+
+    private static void Check(SyncResult result) =>
+        Require(result.Issues.Count == 0, string.Join(Environment.NewLine, result.Issues));
+
+    private sealed class Reporter(Action<SyncResult> action) : IProgress<SyncResult>
+    {
+        public void Report(SyncResult value) => action(value);
+    }
+
+    private sealed class Store : ICloudDrive, IFileRecycler
+    {
+        private readonly Dictionary<(string Parent, string Name), DriveItem> files = [];
+        private readonly Dictionary<string, string> text = [];
+        public string AccountId => "test-mount-only";
+        public int Uploads, Downloads, Recycled;
+        public Task RecycleAsync(string parent, DriveItem expected, Func<bool> stillMissing, CancellationToken ct)
+        {
+            Require(stillMissing() && files[(parent, expected.Name)] == expected && !expected.IsFolder,
+                "Deletion failed local or remote version check");
+            files.Remove((parent, expected.Name));
+            Interlocked.Increment(ref Recycled);
+            return Task.CompletedTask;
+        }
+        public string Folder(string name) => files[("0", name)].Id;
+        public string Read(string parent, string name) => text[files[(parent, name)].Id];
+        public DriveItem Write(string parent, string name, string value)
+        {
+            var id = files.GetValueOrDefault((parent, name))?.Id ?? Guid.NewGuid().ToString("N");
+            var bytes = Encoding.UTF8.GetBytes(value);
+            text[id] = value;
+            return files[(parent, name)] = new(id, name, false, bytes.Length,
+                Convert.ToHexStringLower(SHA1.HashData(bytes)), DateTimeOffset.UtcNow);
+        }
+
+        public Task<IReadOnlyList<DriveItem>> ListAsync(string parentId, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<DriveItem>>(files.Where(p => p.Key.Parent == parentId).Select(p => p.Value).ToArray());
+
+        public Task<DriveItem> CreateFolderAsync(string parentId, string name, CancellationToken ct)
+        {
+            var item = new DriveItem(Guid.NewGuid().ToString("N"), name, true, 0, null, DateTimeOffset.UtcNow);
+            files.Add((parentId, name), item);
+            return Task.FromResult(item);
+        }
+
+        public async Task<DriveItem> UploadAsync(string parentId, string name, string filePath, DriveItem? existing,
+            CancellationToken ct)
+        {
+            Require(existing == files.GetValueOrDefault((parentId, name)), "Wrong upload revision.");
+            Uploads++;
+            return Write(parentId, name, await File.ReadAllTextAsync(filePath, ct));
+        }
+
+        public async Task DownloadAsync(DriveItem item, Stream destination, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Downloads);
+            await destination.WriteAsync(Encoding.UTF8.GetBytes(text[item.Id]), ct);
+        }
+    }
+}

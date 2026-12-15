@@ -1,0 +1,169 @@
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Collections.Generic;
+using MiSync.Core.Mount;
+using MiSync.Core.Cloud;
+using System;
+using System.Linq;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using Forms = System.Windows.Forms;
+
+namespace MiSync.DesktopTests;
+
+// Uses an isolated dispatcher, real WPF windows and an ephemeral notification icon.
+// Login and opening the user's files are deliberately replaced in this process.
+internal sealed class DesktopTests : Application
+{
+    [STAThread]
+    private static int Main()
+    {
+        var app = new DesktopTests();
+        app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+#pragma warning disable WPF0001
+        app.ThemeMode = ThemeMode.System;
+#pragma warning restore WPF0001
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("pack://application:,,,/小米云盘PC;component/Controls.xaml")
+        });
+        return app.Run();
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+        Console.WriteLine("PASS " + message);
+    }
+
+    private static Forms.NotifyIcon? IconOf(MainWindow window) =>
+        (Forms.NotifyIcon?)typeof(MainWindow).GetField("tray", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(window);
+
+    private static void ClickIcon(Forms.NotifyIcon icon, Forms.MouseButtons button) =>
+        typeof(Forms.NotifyIcon).GetMethod("OnMouseClick", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(icon, [new Forms.MouseEventArgs(button, 1, 0, 0, 0)]);
+
+    private static void ClickButton(Window window, string name)
+    {
+        var button = (Button)window.FindName(name);
+        Check(button.IsVisible && button.IsEnabled, name + " is accessible");
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    private void Answer(bool confirm)
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            var dialog = Windows.OfType<ExitDialog>().Single();
+            ClickButton(dialog, confirm ? "ConfirmExit" : "CancelExit");
+        }));
+    }
+
+    private sealed class EmptyCloud : ICloudDrive
+    {
+        public string AccountId => "desktop-test";
+        public Task<IReadOnlyList<DriveItem>> ListAsync(string parentId, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<DriveItem>>([]);
+        public Task<DriveItem> CreateFolderAsync(string parentId, string name, CancellationToken ct) => throw new NotSupportedException();
+        public Task<DriveItem> UploadAsync(string parentId, string name, string filePath, DriveItem? existing, CancellationToken ct) => throw new NotSupportedException();
+        public Task DownloadAsync(DriveItem item, Stream destination, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        while (!condition()) await Task.Delay(30, timeout.Token);
+    }
+
+    protected override async void OnStartup(StartupEventArgs e)
+    {
+        int logins = 0, opens = 0;
+        var window = new MiSync.MainWindow(() => logins++, () => opens++)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -12000, Top = -12000, ShowActivated = false, ShowInTaskbar = false
+        };
+        MainWindow = window;
+        window.Show();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var icon = IconOf(window)!;
+        Check(window.ResizeMode == ResizeMode.CanMinimize && window.Width == 690 && window.Height == 462,
+            "Fixed-size main window retains minimize");
+        Check(window.Title == "小米云盘PC" && window.AppVersion.Text == "v" +
+            typeof(MiSync.MainWindow).Assembly.GetName().Version!.ToString(3) && icon.Visible,
+            "Startup title, version and persistent tray icon");
+        window.Close();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(!window.IsVisible && icon.Visible, "Window close hides to tray");
+        ClickIcon(icon, Forms.MouseButtons.Left);
+        Check(window.IsVisible && icon.Visible, "Left click shows login when disconnected");
+        ClickButton(window, "ToTray");
+        Check(!window.IsVisible && icon.Visible, "Hide button keeps icon");
+        ClickIcon(icon, Forms.MouseButtons.Right);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var menu = (ContextMenu)window.FindResource("TrayMenu");
+        Check(menu.IsOpen && !((MenuItem)menu.Items[0]).IsEnabled, "Hidden window has Fluent menu with cloud action disabled");
+        ((MenuItem)menu.Items[1]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(!menu.IsOpen && window.IsVisible && icon.Visible && logins == 1, "Restore preserves login and tray");
+        var home = Directory.CreateDirectory(Path.Combine(SyncLocation.DefaultParent, "MiSync-UI-" + Guid.NewGuid())).FullName;
+        var cloud = new EmptyCloud();
+        var location = new SyncLocation(cloud.AccountId, home);
+        location.Save(home);
+        window.ShowSync(cloud, home);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(window.FolderPage.IsVisible && !window.SyncPage.IsVisible && !window.OpenDrive.IsEnabled &&
+            !window.CancelFolder.IsVisible, "Selection required before connection");
+        ClickButton(window, "DefaultFolder");
+        Check(window.FolderPreview.Text.EndsWith(location.Root(MiSync.Core.Mount.SyncLocation.DefaultParent)) &&
+            window.ApplyFolder.IsVisible && window.ApplyFolder.TranslatePoint(new Point(),window).Y + window.ApplyFolder.ActualHeight <
+            window.ExitApp.TranslatePoint(new Point(),window).Y, "Default location and confirmation layout");
+        void Preview(string path) => typeof(MainWindow).GetMethod("PreviewFolder", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, [path]);
+        Preview(home);
+        ClickButton(window, "ApplyFolder");
+        await Until(() => window.OpenDrive.IsEnabled);
+        ClickButton(window, "ChangeFolder");
+        ClickButton(window, "CancelFolder");
+        Check(window.OpenDrive.IsEnabled && window.CurrentFolder.Text == location.Root(home), "Cancel retains the current connection");
+        ClickButton(window, "ChangeFolder");
+        string bad = Path.Combine(home, "broken");
+        var account = Directory.CreateDirectory(Path.GetDirectoryName(location.Root(bad))!);
+        File.WriteAllText(Path.Combine(account.FullName, "catalog.json"), "invalid");
+        Preview(bad);
+        ClickButton(window, "ApplyFolder");
+        await Until(() => window.FolderHint.Text.StartsWith("切换失败") && window.OpenDrive.IsEnabled);
+        Check(location.Load() == home && window.CurrentFolder.Text == location.Root(home), "Failed switch restores old root and settings");
+        string next = Directory.CreateDirectory(Path.Combine(home, "new")).FullName;
+        Preview(next);
+        ClickButton(window, "ApplyFolder");
+        await Until(() => window.OpenDrive.IsEnabled && location.Load() == next);
+        Check(window.CurrentFolder.Text == location.Root(next), "Switch connects and saves new folder");
+        ClickButton(window, "SignOut");
+        await Until(() => window.LoginPage.IsVisible);
+        CloudConnection.Unregister(location.Root(home));
+        CloudConnection.Unregister(location.Root(next));
+        Directory.Delete(home, true);
+        ((Button)window.FindName("OpenDrive")).IsEnabled = true;
+        window.WindowState = WindowState.Minimized;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(!window.IsVisible && icon.Visible, "Minimize hides to tray");
+        ClickIcon(icon, Forms.MouseButtons.Left);
+        Check(opens == 1 && !window.IsVisible, "Single left click opens the cloud folder only once");
+        ClickIcon(icon, Forms.MouseButtons.Right);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(menu.IsOpen && ((MenuItem)menu.Items[0]).IsEnabled, "Menu reflects active cloud connection");
+        Answer(false);
+        ((MenuItem)menu.Items[3]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(!window.IsVisible && icon.Visible && !menu.IsOpen, "Cancel from tray keeps window hidden and retains tray");
+        ((MenuItem)menu.Items[1]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Answer(false);
+        ClickButton(window, "ExitApp");
+        Check(window.IsVisible && icon.Visible, "Cancel from window leaves client running");
+        Answer(true);
+        ClickButton(window, "ExitApp");
+        Check(IconOf(window) == null && !window.IsVisible, "Confirmed permanent exit releases the icon and window");
+    }
+}
