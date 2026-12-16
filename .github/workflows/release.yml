@@ -1,0 +1,41 @@
+name: Windows installers
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build both installers and check hashes
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup[0].Version
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag does not match project version' }
+          ./installer/build.ps1
+          $hashes = Get-Content "out/MiCloudDrive-$version-SHA256SUMS.txt"
+          foreach ($flavor in 'net48','net10') {
+            $name = "MiCloudDrive-$version-$flavor-x64.msi"
+            $hash = (Get-FileHash "out/$name").Hash.ToLowerInvariant()
+            if ($hashes -notcontains "$hash  $name") { throw "Checksum mismatch: $name" }
+          }
+      - name: Publish both installers in one release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $prefix = "out/MiCloudDrive-$($tag.Substring(1))"
+          gh release create $tag --verify-tag --draft --title "小米云盘PC $tag" --generate-notes "$prefix-net48-x64.msi" "$prefix-net10-x64.msi" "$prefix-SHA256SUMS.txt"
+          if ($LASTEXITCODE) { throw 'Could not upload both installers' }
+          gh release edit $tag --draft=false

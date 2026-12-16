@@ -1,6 +1,6 @@
 # 小米云盘PC
 
-使用 WPF 和 .NET Framework 4.8 开发的适用于 Windows 11 x64 的小米云盘客户端，基于Windows版本的「小米云服务」APP进行开发。
+适用于 Windows 11 x64 的非官方小米云盘客户端，使用 WPF 开发，提供 .NET Framework 4.8 和 .NET 10 两种构建。
 
 ![小米云盘PC 主界面](docs/images/Introduce.png)
 
@@ -18,11 +18,18 @@
 
 ## Windows 安装版
 
-运行 `MiCloudDrive-1.1.0-net48-x64.msi`，安装到当前用户的 `%LOCALAPPDATA%\Programs\MiCloudDrive`。安装包使用系统的 .NET Framework 4.8 或 4.8.1，界面使用 ModernWpf 和自定义主题资源，无需安装 .NET 10 运行时，提供桌面和开始菜单快捷方式，默认不开机自启。可在 Windows「已安装的应用」中卸载。卸载前请先永久退出。
+从 [GitHub Releases](https://github.com/yyckn/mi-cloud-drive/releases) 选择一个安装包。两个版本使用相同的同步功能，均不包含 .NET 运行时。
+
+| 安装包后缀 | 运行环境 | 界面 |
+| --- | --- | --- |
+| `net48-x64.msi` | Windows 自带的 .NET Framework 4.8 或 4.8.1 | ModernWpf 和自定义主题 |
+| `net10-x64.msi` | [.NET 10 Windows Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) | WPF 内置 Fluent 主题 |
+
+两个版本共用安装目录 `%LOCALAPPDATA%\Programs\MiCloudDrive`、登录状态和同步设置。切换时先在托盘中选择「永久退出」，再运行另一份 MSI。安装新版会替换原版。安装程序创建桌面和开始菜单快捷方式，默认不开机自启。
 
 首次扫码并确认同步位置后，重新启动应用会验证已保存的会话。授权仍然有效且上次确认的目录可用时，程序会自动连接。共享电脑上请使用「退出登录」清除本机授权。
 
-构建安装包请在仓库根目录运行 `.\installer\build.ps1`，脚本会将 WiX 安装在本地 artifacts 目录并生成 MSI 到 out 目录。
+构建安装包请在仓库根目录运行 `.\installer\build.ps1`，脚本会分别编译和测试两个版本，在 out 目录生成两个 MSI 和 SHA256SUMS 校验文件。推送与 Directory.Build.props 版本一致的 vX.Y.Z 标签后，GitHub Actions 会构建并校验两份安装包，附件全部上传完成后再发布同一个 Release。
 
 ## 从源码运行
 
@@ -34,7 +41,7 @@ dotnet build MiSync.slnx -c Release -p:FrameworkBuild=true
 .\installer\build.ps1
 ```
 
-### 备用 .NET 10 构建
+### .NET 10 本地构建
 
 推荐 Windows 11 x64。需要支持云文件的 Windows 环境、本地 NTFS 固定磁盘、PowerShell 和 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。
 
@@ -45,12 +52,7 @@ Set-Location mi-cloud-drive
 & ".\out\小米云盘PC.exe"
 ```
 
-构建脚本会先编译解决方案并运行离线测试。默认生成的单文件应用需要 .NET 10 Windows Desktop Runtime x64。如果目标电脑没有运行时，使用以下命令将其一并打包。
-
-```powershell
-.\build.ps1 -SelfContained
-& ".\out\portable\小米云盘PC.exe"
-```
+默认生成的单文件应用需要 .NET 10 Windows Desktop Runtime x64。
 
 ## 首次连接
 

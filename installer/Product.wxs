@@ -1,13 +1,18 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
   <Package Name="小米云盘PC" Manufacturer="yyckn" Version="$(var.Version)"
            UpgradeCode="C6A5881B-AE43-47F0-9162-69FC526801AF" Scope="perUser" Language="2052" Codepage="936">
     <SummaryInformation Codepage="936" />
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="已安装更新版本的小米云盘PC。" Schedule="afterInstallExecute" />
     <Property Id="REINSTALLMODE" Value="amus" />
+    <?if $(var.Flavor) = net48 ?>
     <Property Id="NET48">
       <RegistrySearch Id="NetRelease" Root="HKLM" Key="SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" Name="Release" Type="raw" Bitness="always64" />
     </Property>
     <Launch Condition="Installed OR NET48 &gt;= &quot;#528040&quot;" Message="请先安装 .NET Framework 4.8 或更高版本。" />
+    <?else?>
+    <netfx:DotNetCompatibilityCheck Property="DESKTOP10" Platform="x64" RuntimeType="desktop" Version="10.0.0" RollForward="latestPatch" />
+    <Launch Condition="Installed OR DESKTOP10 = &quot;0&quot;" Message="请先安装 .NET 10 Windows Desktop Runtime x64，或选择 net48 安装包。" />
+    <?endif?>
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="App.ico" SourceFile="src\MiSync\Assets\MiSync.ico" />
     <Property Id="ARPPRODUCTICON" Value="App.ico" />
@@ -15,19 +20,30 @@
       <Directory Id="Programs" Name="Programs">
         <Directory Id="INSTALLDIR" Name="MiCloudDrive">
           <Component Id="Client" Guid="A771A038-4DF6-434D-A8EF-F71165D743C6">
-            <?include Payload.wxi ?>
+            <File Id="Exe" Source="$(var.PayloadDir)\小米云盘PC.exe" />
             <RegistryValue Root="HKCU" Key="Software\yyckn\MiCloudDrive" Name="InstallPath" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
             <Shortcut Id="Start" Directory="ProgramMenuFolder" Name="小米云盘PC" Target="[#Exe]" WorkingDirectory="INSTALLDIR" Icon="App.ico" />
             <Shortcut Id="Desktop" Directory="DesktopFolder" Name="小米云盘PC" Target="[#Exe]" WorkingDirectory="INSTALLDIR" Icon="App.ico" />
             <RemoveFolder Id="RemoveApp" On="uninstall" />
             <RemoveFile Id="ClearLogin" Directory="DataDir" Name="login.bin" On="uninstall" />
           </Component>
+          <?if $(var.Flavor) = net48 ?>
+          <Component Id="FrameworkLibraries" Guid="36818F1F-32DD-44A9-AB86-692D777677EB">
+            <RegistryValue Root="HKCU" Key="Software\yyckn\MiCloudDrive" Name="FrameworkLibraries" Type="string" Value="$(var.Version)" KeyPath="yes" />
+            <?include Payload.wxi ?>
+          </Component>
+          <?endif?>
         </Directory>
       </Directory>
       <Directory Id="DataDir" Name="MiSync" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="DesktopFolder" />
-    <Feature Id="Main"><ComponentRef Id="Client" /></Feature>
+    <Feature Id="Main">
+      <ComponentRef Id="Client" />
+      <?if $(var.Flavor) = net48 ?>
+      <ComponentRef Id="FrameworkLibraries" />
+      <?endif?>
+    </Feature>
   </Package>
 </Wix>
