@@ -158,7 +158,7 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
                 (int)response.StatusCode is >= 300 and < 400)
                 throw new CloudLoginRequiredException("小米云盘需要重新授权，请重新扫码并在手机上完成验证。");
             if (!response.IsSuccessStatusCode)
-                throw new HttpRequestException($"小米云盘暂时不可用（HTTP {(int)response.StatusCode}）。", null, response.StatusCode);
+                throw new StatusError($"小米云盘暂时不可用（HTTP {(int)response.StatusCode}）。", response.StatusCode);
             var json = await ReadJsonAsync(response, timeout.Token).ConfigureAwait(false);
             var code = Required(json, "code");
             if (code is "401" or "403" or "70016" or "3") throw new CloudLoginRequiredException();

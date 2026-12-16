@@ -159,7 +159,7 @@ public sealed partial class SyncEngine
                 return;
 
             string hash;
-            await using (var input = OpenStable(path)) hash = await HashAsync(input);
+            using (var input = OpenStable(path)) hash = await HashAsync(input);
             if (Snapshot(path, before.Hash!) != before) throw new IOException("文件正在修改，稍后重试。");
             var actual = before with { Hash = hash };
             if (hash == remoteHash)
@@ -187,7 +187,7 @@ public sealed partial class SyncEngine
 
         private async Task UploadAsync(Folder folder, string relative, string path, Baseline expected, DriveItem? existing)
         {
-            await using var lease = OpenStable(path);
+            using var lease = OpenStable(path);
             if (Snapshot(path, expected.Hash!) != expected)
                 throw new IOException("文件正在修改，已推迟上传。");
             string name = existing?.Name ?? Path.GetFileName(path);
@@ -218,12 +218,12 @@ public sealed partial class SyncEngine
                 if (attributes != null)
                 {
                     if ((attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) continue;
-                    await using var original = OpenStable(copy);
+                    using var original = OpenStable(copy);
                     if (await HashAsync(original) != actual.Hash) continue;
                 }
                 else
                 {
-                    await using var input = OpenStable(path);
+                    using var input = OpenStable(path);
                     await StageAsync(copy, actual.Size, actual.Hash, null, null, output => input.CopyToAsync(output, ct));
                 }
                 var snapshot = Snapshot(copy, actual.Hash);
@@ -251,16 +251,16 @@ public sealed partial class SyncEngine
             bool created = false;
             try
             {
-                await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+                using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
                     128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
                     created = true;
                     // Hash the bytes as they arrive. Large downloads and local conflict
                     // copies never need a second pass over the temporary file.
                     using var digest = SHA1.Create();
-                    await using var checkedOutput = new CryptoStream(output, digest, CryptoStreamMode.Write, leaveOpen: true);
+                    using var checkedOutput = new CryptoStream(output, digest, CryptoStreamMode.Write, leaveOpen: true);
                     await write(checkedOutput);
-                    await checkedOutput.FlushFinalBlockAsync(ct);
+                    checkedOutput.FlushFinalBlock();
                     if (output.Length != size || Convert.ToHexString(digest.Hash!) != hash)
                         throw new InvalidDataException("文件大小或 SHA-1 校验失败，已保留原文件。");
                     output.Flush(true);
@@ -274,7 +274,7 @@ public sealed partial class SyncEngine
                 }
                 else
                 {
-                    await using var lease = OpenStable(path, allowRename: true);
+                    using var lease = OpenStable(path, allowRename: true);
                     if (await HashAsync(lease) != expected.Hash || Snapshot(path, expected.Hash!) != expected)
                         throw new IOException("下载期间本地内容已变更，已保留本地版本。");
                     ct.ThrowIfCancellationRequested();

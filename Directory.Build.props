@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <WindowsSdkPackageVersion>10.0.19041.87</WindowsSdkPackageVersion>
@@ -10,4 +10,22 @@
     <NuGetAudit>false</NuGetAudit>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(FrameworkBuild)' == 'true'">
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <BaseIntermediateOutputPath>obj\framework\</BaseIntermediateOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj\**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(FrameworkBuild)' == 'true'">
+    <Using Include="Polyfills" Condition="'$(MSBuildProjectName)' == 'MiSync.Tests'" />
+    <PackageReference Condition="'$(MSBuildProjectName)' == 'MiSync.Core'" Include="Polyfill" Version="11.4.5" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" Version="10.0.0" />
+    <PackageReference Include="System.Threading.Channels" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.22621.2428" />
+    <Reference Include="System.Net.Http"/>
+    <Reference Include="System.Security"/>
+    <Reference Include="System.Web"/>
+    <Using Include="System.Net.Http" />
+  </ItemGroup>
 </Project>

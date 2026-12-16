@@ -1,3 +1,4 @@
+using MiSync.Core.Cloud;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
@@ -87,9 +88,9 @@ public sealed class SyncRunner(ISyncPass engine, string localRoot)
 
     private static bool IsTransient(Exception error) => error switch
     {
-        HttpRequestException http => http.StatusCode is null or HttpStatusCode.RequestTimeout
-            or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError,
-        SocketException or TimeoutException or OperationCanceledException => true,
+        StatusError http => http.ResponseCode is HttpStatusCode.RequestTimeout
+            or (HttpStatusCode)429 or >= HttpStatusCode.InternalServerError,
+        HttpRequestException or SocketException or TimeoutException or OperationCanceledException => true,
         IOException { InnerException: SocketException } => true,
         _ => false
     };
@@ -143,7 +144,7 @@ public sealed class SyncRunner(ISyncPass engine, string localRoot)
             {
                 lastChange = Environment.TickCount64;
                 if (paths.Count == 0) firstChange = lastChange;
-                paths.Add(path);
+                paths.Add(path!);
             }
         }
         wake.Writer.TryWrite(0);

@@ -45,11 +45,19 @@ public sealed partial class CloudConnection
         private long received;
         public long Received => Interlocked.Read(ref received);
 
+#if NETFRAMEWORK
+        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct)
+        {
+            await base.WriteAsync(buffer, offset, count, ct).ConfigureAwait(false);
+            Interlocked.Add(ref received, count);
+        }
+#else
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
         {
             await base.WriteAsync(data, ct).ConfigureAwait(false);
             Interlocked.Add(ref received, data.Length);
         }
+#endif
     }
 
     private async Task HydrateAsync(Fetch request, CancellationTokenSource source)
@@ -78,7 +86,7 @@ public sealed partial class CloudConnection
             {
                 Notify($"正在下载 {name}");
                 var path = Path.Combine(Path.GetTempPath(), $"misync-{Guid.NewGuid():N}.tmp");
-                await using var staged = new StagingFile(path);
+                using var staged = new StagingFile(path);
                 Volatile.Write(ref activeFile, staged);
                 if (!await TryPreviousCacheAsync(item, staged, ct).ConfigureAwait(false))
                 {
@@ -137,7 +145,7 @@ public sealed partial class CloudConnection
                 if (!info.IsPlaceholder || !info.IsInSync || info.IsPartial) return false;
                 if (i == parts.Length - 1 && info.Identity != item.Id) return false;
             }
-            await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
                 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
             if (input.Length != item.Size) return false;
             await input.CopyToAsync(staged, ct).ConfigureAwait(false);

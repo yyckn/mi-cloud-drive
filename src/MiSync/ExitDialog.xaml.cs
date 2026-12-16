@@ -7,6 +7,9 @@ public partial class ExitDialog : Window
     public ExitDialog(Window owner, bool signedIn)
     {
         InitializeComponent();
+#if NETFRAMEWORK
+        FrameworkTheme.TrackCaption(this);
+#endif
         if (owner.IsVisible && owner.WindowState != WindowState.Minimized)
         {
             Owner = owner;

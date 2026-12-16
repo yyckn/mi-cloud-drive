@@ -166,7 +166,7 @@ internal static class MountedDriveTests
                 using var attrib = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "attrib.exe"))
                 {
                     UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
-                    ArgumentList = { "+U", "-P", file }
+                    Arguments = $"+U -P \"{file}\""
                 })!;
                 await attrib.WaitForExitAsync();
                 Require(attrib.ExitCode == 0, "Windows rejected the unpin request");
@@ -240,23 +240,8 @@ internal static class MountedDriveTests
 
     private static async Task ReadFromExplorerAsync(string path, string expected)
     {
-        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,
-            @"WindowsPowerShell\v1.0\powershell.exe"))
-        {
-            CreateNoWindow = true, UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden,
-            RedirectStandardOutput = true, ArgumentList = { "-WindowStyle", "Hidden", "-NoProfile",
-                "-NonInteractive", "-Command", "[IO.File]::ReadAllText($env:MISYNC_SAMPLE)" }
-        };
-        start.Environment["MISYNC_SAMPLE"] = path;
-        using var process = Process.Start(start)!;
-        var output = process.StandardOutput.ReadToEndAsync();
-        try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); }
-        catch (TimeoutException)
-        {
-            if (!process.HasExited) process.Kill();
-            throw;
-        }
-        Require(process.ExitCode == 0 && (await output).Trim() == expected, "Wrong content on the mounted drive.");
+        var text = await CloudFilesTests.ShellAsync(path, "[IO.File]::ReadAllText($env:MISYNC_TEST_PATH)");
+        Require(text == expected, "Wrong content on the mounted drive.");
     }
 
     private static void Require(bool ok, string message)

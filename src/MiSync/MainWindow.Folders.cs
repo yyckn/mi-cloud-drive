@@ -48,6 +48,16 @@ public partial class MainWindow
 
     private void BrowseClick(object sender, RoutedEventArgs e)
     {
+#if NETFRAMEWORK
+        var dialog = new Ookii.Dialogs.Wpf.VistaFolderBrowserDialog
+        {
+            Description = "选择小米云盘的存放位置", UseDescriptionForTitle = true,
+            SelectedPath = Directory.Exists(selected) ? selected : SyncLocation.DefaultParent
+        };
+        var current = folders;
+        if (dialog.ShowDialog(this) == true && !closing && folders == current && current != null)
+            PreviewFolder(dialog.SelectedPath);
+#else
         var dialog = new Microsoft.Win32.OpenFolderDialog
         {
             Title = "选择小米云盘的存放位置",
@@ -56,6 +66,7 @@ public partial class MainWindow
         var current = folders;
         if (dialog.ShowDialog(this) == true && !closing && folders == current && current != null)
             PreviewFolder(dialog.FolderName);
+#endif
     }
 
     private void ShowDashboard()

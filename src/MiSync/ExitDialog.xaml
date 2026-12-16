@@ -1,6 +1,7 @@
 <Window x:Class="MiSync.ExitDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Background="{DynamicResource ApplicationBackgroundBrush}"
         Title="小米云盘PC" Width="396" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="False" UseLayoutRounding="True"
         FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="14"
@@ -10,7 +11,7 @@
             <TextBlock Text="确定要永久退出吗？" FontWeight="SemiBold" FontSize="20"/>
             <TextBlock Name="Explanation" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="22"
                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                       Text="同步将停止，下次启动需要重新扫码登录。已下载的文件会保留在本机。"/>
+                       Text="同步将停止，已下载的文件会保留。下次启动会尝试自动登录。如需清除登录状态，请先退出登录。"/>
         </StackPanel>
         <Border Padding="24,16" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                 Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">

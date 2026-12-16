@@ -43,6 +43,10 @@ public partial class MainWindow : Window
         this.startLogin = startLogin ?? BeginLogin;
         this.openCloudFolder = openCloudFolder ?? OpenCloudFolder;
         InitializeComponent();
+#if NETFRAMEWORK
+        FrameworkTheme.TrackCaption(this);
+#endif
+
         AppVersion.Text = "v" + typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
     }
 
@@ -80,7 +84,11 @@ public partial class MainWindow : Window
         SetStatus("等待登录");
         try
         {
-            var signedIn = await XiaomiDrive.SignInAsync(bytes =>
+            QrMessage.Text = "正在检查登录状态…";
+            var previous = await XiaomiDrive.RestoreAsync(PreviousHome, request.Token);
+            if (closing || login != request) { previous?.Dispose(); return; }
+            QrMessage.Text = "正在获取二维码…";
+            var signedIn = previous ?? await XiaomiDrive.SignInAsync(bytes =>
             {
                 using var stream = new MemoryStream(bytes);
                 var image = new BitmapImage();
@@ -104,6 +112,14 @@ public partial class MainWindow : Window
                 return;
             }
             ShowSync(signedIn, PreviousHome);
+            SaveSession(signedIn, signedIn.ConfirmedParent);
+            if (previous?.ConfirmedParent is string parent && StringComparer.OrdinalIgnoreCase.Equals(parent, saved)
+                && Directory.Exists(folders!.Root(parent)))
+            {
+                confirmed = parent;
+                ShowDashboard();
+                StartMount();
+            }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception ex)
@@ -114,6 +130,13 @@ public partial class MainWindow : Window
         {
             if (login == request) login = null;
         }
+    }
+
+    private void SaveSession(XiaomiDrive account, string? parent)
+    {
+        try { account.SaveLogin(PreviousHome, parent); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        { Footnote.Text = "无法保存登录状态，下次启动需重新扫码。"; }
     }
 
     private static string Describe(Exception error) => error switch
@@ -141,7 +164,7 @@ public partial class MainWindow : Window
         LoginPage.Visibility = Visibility.Collapsed;
         SignOut.Visibility = Visibility.Visible;
         string id = drive!.AccountId;
-        Account.Text = "小米账号  " + (id.Length >= 5 ? "•••• " + id[^4..] : "••••");
+        Account.Text = "小米账号  " + (id.Length >= 5 ? "•••• " + id.Substring(id.Length - 4) : "••••");
         Footnote.Text = "关闭窗口后，小米云盘PC会在托盘继续运行。";
         uploaded = downloads = itemCount = recycled = 0;
         ChooseFolder(new SyncLocation(id, settingsHome));
@@ -169,7 +192,7 @@ public partial class MainWindow : Window
         try
         {
             var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-            Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, ArgumentList = { mounted.ShellPath } });
+            Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, Arguments = mounted.ShellPath });
         }
         catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException)
         {
@@ -214,6 +237,7 @@ public partial class MainWindow : Window
                 if (!StringComparer.OrdinalIgnoreCase.Equals(location.Load(), parent)) location.Save(parent);
             }, control.Token);
             saved = parent;
+            if (account is XiaomiDrive cloud) SaveSession(cloud, parent);
             connected = true;
             ChangeFolder.IsEnabled = true;
             control.Token.ThrowIfCancellationRequested();
@@ -318,6 +342,15 @@ public partial class MainWindow : Window
 
     private void ResetLogin()
     {
+        if (drive is XiaomiDrive)
+        {
+            try { XiaomiDrive.Forget(PreviousHome); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show(this, "未能清除本机登录，请检查文件权限后重试。", "退出登录");
+                return;
+            }
+        }
         (drive as IDisposable)?.Dispose();
         drive = null;
         folders = null;
@@ -326,7 +359,7 @@ public partial class MainWindow : Window
         ShowIssues([]);
         LoginPage.Visibility = Visibility.Visible;
         SyncPage.Visibility = SignOut.Visibility = Issues.Visibility = Visibility.Collapsed;
-        Footnote.Text = "非官方客户端 · 仅在本次运行中保留登录状态";
+        Footnote.Text = "非官方客户端 · 登录状态将加密保存在本机";
     }
 
     private async void SignOutClick(object sender, RoutedEventArgs e)
@@ -340,6 +373,7 @@ public partial class MainWindow : Window
             if (closing || drive == null) return;
         }
         ResetLogin();
+        if (drive != null) return;
         RestoreWindow();
         startLogin();
     }

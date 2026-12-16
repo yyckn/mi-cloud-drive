@@ -192,7 +192,7 @@ public sealed partial class SyncEngine : ISyncPass
                     previous = cache.Entries;
                 else
                 {
-                    await using var input = File.OpenRead(owner.statePath);
+                    using var input = File.OpenRead(owner.statePath);
                     var data = await JsonSerializer.DeserializeAsync<Dictionary<string, Baseline>>(input, cancellationToken: ct)
                         ?? throw new InvalidDataException("同步记录已损坏。");
                     previous = new(data, Names);
@@ -227,7 +227,7 @@ public sealed partial class SyncEngine : ISyncPass
                     string temp = owner.statePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     try
                     {
-                        await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         {
                             await JsonSerializer.SerializeAsync(output, previous, cancellationToken: CancellationToken.None);
                             output.Flush(true);

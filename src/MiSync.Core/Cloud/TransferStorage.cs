@@ -12,8 +12,10 @@ public sealed partial class XiaomiDrive
     {
         UseCookies = false,
         AllowAutoRedirect = false,
+#if !NETFRAMEWORK
         ConnectTimeout = TimeSpan.FromSeconds(15),
         PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+#endif
     }) { Timeout = Timeout.InfiniteTimeSpan };
 
     private static readonly string[] StorageDomains =
@@ -77,7 +79,7 @@ public sealed partial class XiaomiDrive
         {
             if (content.Headers.ContentLength is long length && length != data.Length)
                 throw new IOException("云端返回的分块大小不符。");
-            await using var stream = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            using var stream = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
             await stream.ReadExactlyAsync(data, token).ConfigureAwait(false);
             if (await stream.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0)
                 throw new IOException("云端返回的分块过长。");
@@ -112,7 +114,7 @@ public sealed partial class XiaomiDrive
                         return await consume(response.Content, timeout.Token).ConfigureAwait(false);
                     if (redirects < 3 && upload is null &&
                         response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or
-                            HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
+                            HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or (HttpStatusCode)308
                         && response.Headers.Location is { } location &&
                         Uri.TryCreate(uri, location, out var target) && IsStorageUri(target))
                     {

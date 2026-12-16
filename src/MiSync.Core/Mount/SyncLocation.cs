@@ -51,7 +51,7 @@ public sealed class SyncLocation(string accountId, string settingsHome)
         for (var dir = new DirectoryInfo(root); dir != null; dir = dir.Parent) chain.Push(dir);
         while (chain.TryPop(out var dir))
         {
-            if (dir.LinkTarget != null || File.Exists(dir.FullName))
+            if (dir.IsLink() || File.Exists(dir.FullName))
                 throw new IOException("路径包含链接或同名文件，请换一个位置。");
             if (!dir.Exists) break;
             if (chain.Count == 0) CloudConnection.CheckRoot(dir.FullName, accountId);

@@ -1,10 +1,10 @@
 # 小米云盘PC
 
-使用 WPF 和 .NET 10 开发的适用于 Windows 11 x64 的小米云盘客户端，基于Windows版本的「小米云服务」APP进行开发。
+使用 WPF 和 .NET Framework 4.8 开发的适用于 Windows 11 x64 的小米云盘客户端，基于Windows版本的「小米云服务」APP进行开发。
 
 ![小米云盘PC 主界面](docs/images/Introduce.png)
 
-打开软件，扫码登录小米账号并选择同步文件夹后，即可在在文件资源管理器左侧看到「小米云盘」。打开「小米云盘」文件夹，即可像使用本地文件夹一样浏览云端目录。首次连接只建立索引和占位文件，打开文件时才下载内容。应用使用 Windows Cloud Files API，无需安装小米云服务客户端，也不依赖 Electron 或 WebView。
+打开软件，扫码登录小米账号并选择同步文件夹后，即可在文件资源管理器左侧看到「小米云盘」。打开「小米云盘」文件夹，即可像使用本地文件夹一样浏览云端目录。首次连接只建立索引和占位文件，打开文件时才下载内容。应用使用 Windows Cloud Files API，无需安装小米云服务客户端，也不依赖 Electron 或 WebView。
 
 > [!IMPORTANT]
 > 此项目中的部分代码由AI完成，作者未对全部代码进行人工核查，如出现任何问题请提交Issue。
@@ -16,7 +16,25 @@
 > [!IMPORTANT]
 > **只想腾出磁盘空间，请选择「释放空间」。** 连接期间删除已同步文件会请求将云端文件移入回收站。将文件移出同步目录也可能触发删除。请先用非重要文件验证你的使用场景。
 
+## Windows 安装版
+
+运行 `MiCloudDrive-1.1.0-net48-x64.msi`，安装到当前用户的 `%LOCALAPPDATA%\Programs\MiCloudDrive`。安装包使用系统的 .NET Framework 4.8 或 4.8.1，界面使用 ModernWpf 和自定义主题资源，无需安装 .NET 10 运行时，提供桌面和开始菜单快捷方式，默认不开机自启。可在 Windows「已安装的应用」中卸载。卸载前请先永久退出。
+
+首次扫码并确认同步位置后，重新启动应用会验证已保存的会话。授权仍然有效且上次确认的目录可用时，程序会自动连接。共享电脑上请使用「退出登录」清除本机授权。
+
+构建安装包请在仓库根目录运行 `.\installer\build.ps1`，脚本会将 WiX 安装在本地 artifacts 目录并生成 MSI 到 out 目录。
+
 ## 从源码运行
+
+构建 4.8 版需要支持 C# 14 的 SDK 和 .NET Framework 4.8 目标包。编译时需要的 SDK 不会打包到安装程序中。
+
+```powershell
+dotnet build MiSync.slnx -c Release -p:FrameworkBuild=true
+.\tests\MiSync.Tests\bin\Release\net48\MiSync.Tests.exe
+.\installer\build.ps1
+```
+
+### 备用 .NET 10 构建
 
 推荐 Windows 11 x64。需要支持云文件的 Windows 环境、本地 NTFS 固定磁盘、PowerShell 和 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。
 
@@ -40,7 +58,7 @@ Set-Location mi-cloud-drive
 2. 选择存放位置，核对预览的实际路径，点击「开始同步」。首次默认使用 Windows 用户文件夹，之后会预选该账号上次确认的位置。
 3. 等待「云盘已就绪」，点击「打开云盘」。如果官方客户端也注册了同名侧栏入口，可通过此按钮直接进入本应用管理的目录。
 
-应用不分配盘符。单击托盘图标可打开已连接的云盘，右键可显示主窗口。关闭窗口或最小化会收起到托盘。「永久退出」经确认后结束进程，下次启动需要重新扫码。
+应用不分配盘符。单击托盘图标可打开已连接的云盘，右键可显示主窗口。关闭窗口或最小化会收起到托盘。「永久退出」经确认后结束进程，下次启动会尝试自动登录，授权失效时需要重新扫码。
 
 ## 同步行为
 
@@ -63,7 +81,7 @@ Set-Location mi-cloud-drive
 
 ## 数据存放与隐私
 
-登录凭据仅保留在当前进程内。应用无需输入小米账号密码。每个账号使用独立目录，账号标识由小米账号 ID 的 SHA-256 摘要截取得到。
+应用使用 Windows DPAPI 按当前用户加密云盘会话，存放在 `%LOCALAPPDATA%\MiSync\login.bin`。应用无需输入小米账号密码。每个账号使用独立目录，账号标识由小米账号 ID 的 SHA-256 摘要截取得到。
 
 | 路径 | 内容 |
 | --- | --- |

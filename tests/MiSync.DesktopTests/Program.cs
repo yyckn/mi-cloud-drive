@@ -18,14 +18,25 @@ namespace MiSync.DesktopTests;
 // Login and opening the user's files are deliberately replaced in this process.
 internal sealed class DesktopTests : Application
 {
+#if NETFRAMEWORK
+    private static void CheckCaption(Window window, bool dark)
+    {
+        Check(FrameworkTheme.UpdateCaption(window),
+            $"Native caption {window.GetType().Name} dark={dark}");
+    }
+#endif
     [STAThread]
     private static int Main()
     {
         var app = new DesktopTests();
         app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+#if NETFRAMEWORK
+        FrameworkTheme.Apply(app);
+#else
 #pragma warning disable WPF0001
         app.ThemeMode = ThemeMode.System;
 #pragma warning restore WPF0001
+#endif
         app.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
             Source = new Uri("pack://application:,,,/小米云盘PC;component/Controls.xaml")
@@ -89,6 +100,24 @@ internal sealed class DesktopTests : Application
         MainWindow = window;
         window.Show();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+#if NETFRAMEWORK
+        foreach (var theme in new[] { ModernWpf.ApplicationTheme.Light, ModernWpf.ApplicationTheme.Dark })
+        {
+            ModernWpf.ThemeManager.Current.ApplicationTheme = theme;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var bg = (System.Windows.Media.SolidColorBrush)window.Background;
+            Check((bg.Color.R < 128) == (theme == ModernWpf.ApplicationTheme.Dark), "Window palette " + theme);
+            CheckCaption(window, bg.Color.R < 128);
+            var dialog = new ExitDialog(window, false);
+            new System.Windows.Interop.WindowInteropHelper(dialog).EnsureHandle();
+            CheckCaption(dialog, bg.Color.R < 128);
+            dialog.Close();
+        }
+        ModernWpf.ThemeManager.Current.ApplicationTheme = null;
+        foreach (var name in new[] { "TextFillColorPrimaryBrush", "CardBackgroundFillColorDefaultBrush",
+            "TextFillColorSecondaryBrush", "ApplicationBackgroundBrush", "AccentButtonStyle", "SystemFillColorSuccessBrush" })
+            Check(window.TryFindResource(name) != null, "Theme resource: " + name);
+#endif
         var icon = IconOf(window)!;
         Check(window.ResizeMode == ResizeMode.CanMinimize && window.Width == 690 && window.Height == 462,
             "Fixed-size main window retains minimize");

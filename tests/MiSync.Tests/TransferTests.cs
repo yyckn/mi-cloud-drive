@@ -162,7 +162,7 @@ internal static class TransferTests
                 Uploads++;
                 Require(request.RequestUri.PathAndQuery == "/upload_block_chunk?chunk_pos=0&file_meta=test&block_meta=abc",
                     "Bad upload URL.");
-                Require((await request.Content!.ReadAsByteArrayAsync(ct)).SequenceEqual(Data[BlockSize..]),
+                Require((await request.Content!.ReadAsByteArrayAsync(ct)).SequenceEqual(Data.Skip(BlockSize)),
                     "Wrong upload block.");
                 if (EditDuringUpload) Current = Old with { Revision = "2" };
                 return Json(new { commit_meta = "new" });

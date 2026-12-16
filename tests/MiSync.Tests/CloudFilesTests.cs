@@ -186,7 +186,7 @@ internal static class CloudFilesTests
         Require(hash == cloud.Item.Sha1, "File read through the Windows filesystem returned wrong content.");
     }
 
-    private static async Task<string> ShellAsync(string path, string command)
+    internal static async Task<string> ShellAsync(string path, string command)
     {
         var options = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,
             @"WindowsPowerShell\v1.0\powershell.exe"))

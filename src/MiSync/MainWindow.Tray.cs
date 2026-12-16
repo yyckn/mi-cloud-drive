@@ -19,7 +19,7 @@ public partial class MainWindow
     private void CreateTray()
     {
         // NotifyIcon supplies the shell integration. All visible commands are native WPF.
-        var icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!)
+        var icon = System.Drawing.Icon.ExtractAssociatedIcon(Forms.Application.ExecutablePath)
             ?? (System.Drawing.Icon)System.Drawing.SystemIcons.Application.Clone();
         tray = new Forms.NotifyIcon { Icon = icon, Text = Title + " · " + Status.Text };
         tray.MouseClick += TrayClick;

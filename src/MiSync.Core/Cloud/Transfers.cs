@@ -19,7 +19,7 @@ public sealed partial class XiaomiDrive
     {
         ct.ThrowIfCancellationRequested();
         // Keep the handle open across both passes, excluding writers and renames on Windows.
-        await using var source = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+        using var source = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read,
             1, FileOptions.Asynchronous | FileOptions.SequentialScan);
         long size = source.Length;
         if (size == 0) throw new IOException("小米云盘不支持同步空文件。");
@@ -34,7 +34,7 @@ public sealed partial class XiaomiDrive
             {
                 var data = buffer.AsMemory(0, (int)Math.Min(BlockSize, size - source.Position));
                 await source.ReadExactlyAsync(data, ct).ConfigureAwait(false);
-                hash.AppendData(data.Span);
+                hash.AppendData(buffer, 0, data.Length);
                 blocks.Add(new(Hex(SHA1.HashData(data.Span)), Hex(MD5.HashData(data.Span)), data.Length));
             }
             string sha1 = Hex(hash.GetHashAndReset());
@@ -148,7 +148,7 @@ public sealed partial class XiaomiDrive
                         throw new IOException("下载分块大小无效。");
                     var data = buffer.AsMemory(0, size);
                     await DownloadBlockAsync(block, data, key, ct).ConfigureAwait(false);
-                    hash.AppendData(data.Span);
+                    hash.AppendData(buffer, 0, data.Length);
                     await destination.WriteAsync(data, ct).ConfigureAwait(false);
                     remaining -= size;
                 }
@@ -160,7 +160,7 @@ public sealed partial class XiaomiDrive
                 ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
             }
         }
-        VerifyHash(item.Sha1, hash.GetHashAndReset());
+        VerifyHash(item.Sha1!, hash.GetHashAndReset());
     }
 
     private static string Hex(byte[] bytes) => Convert.ToHexStringLower(bytes);

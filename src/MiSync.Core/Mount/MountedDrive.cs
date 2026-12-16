@@ -80,7 +80,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
             if (!Names.Equals(dir.FullName, Root)) CloudConnection.CheckParent(dir.FullName);
             else CloudConnection.CheckRoot(Root, cloud.AccountId);
         }
-        if (new FileInfo(statePath).LinkTarget != null) throw new IOException("索引文件不能是链接。");
+        if (new FileInfo(statePath).IsLink()) throw new IOException("索引文件不能是链接。");
         if (File.Exists(statePath))
         {
             using var file = File.OpenRead(statePath);
@@ -124,7 +124,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                     var temporary = statePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     try
                     {
-                        await using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         {
                             await JsonSerializer.SerializeAsync(file, baseline).ConfigureAwait(false);
                             file.Flush(true);
@@ -252,13 +252,13 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                             owner.online.TryRemove(expected.Id, out _);
                             owner.locations.TryRemove(expected.Id, out _);
                             owner.changed = true;
-                            owner.pending.TryRemove(new KeyValuePair<string, Removal>(path, removal));
+                            ((ICollection<KeyValuePair<string, Removal>>)owner.pending).Remove(new(path, removal));
                             count++;
                             continue;
                         }
                         catch (InvalidDataException)
                         {
-                            owner.pending.TryRemove(new KeyValuePair<string, Removal>(path, removal));
+                            ((ICollection<KeyValuePair<string, Removal>>)owner.pending).Remove(new(path, removal));
                             throw;
                         }
                     }
@@ -352,7 +352,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
         private async Task<DriveItem> PublishAsync(string local, string parent, string name, DriveItem? item, DriveItem? previous)
         {
             DriveItem uploaded;
-            await using (var lease = new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.Read,
+            using (var lease = new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.Read,
                 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
                 if (lease.Length == 0 || lease.Length > 4L * 1024 * 1024 * 1024)

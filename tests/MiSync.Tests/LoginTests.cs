@@ -29,6 +29,35 @@ internal static class LoginTests
         using var drive = await mock.LoginAsync();
         Require(drive.AccountId == Account && mock.Pictures == 1 && mock.Probes == 1, "Login did not verify the drive.");
 
+        var home = Directory.CreateTempSubdirectory("MiSync-Login-").FullName;
+        try
+        {
+            drive.SaveLogin(home, home);
+            var file = Path.Combine(home, "login.bin");
+            Require(!File.ReadAllText(file).Contains("invalid-offline-fixture"), "Plaintext session");
+            using var server = new Server();
+            using var restored = await XiaomiDrive.RestoreAsync(home, jar =>
+            {
+                Require(jar.GetCookies(new Uri("https://i.mi.com/"))["serviceToken"]?.Value == "invalid-offline-fixture",
+                    "Session token not restored");
+                return new HttpClient(server);
+            }, default);
+            Require(restored?.AccountId == Account && restored.ConfirmedParent == home &&
+                server.Probes == 1 && server.Pictures == 0, "Restore failed");
+            await ExpectAsync<HttpRequestException>(() => XiaomiDrive.RestoreAsync(home, _ => throw new HttpRequestException(), default));
+            Require(File.Exists(file), "Transient failure cleared session");
+            using var expired = new Server { Mode = Scenario.Expired };
+            Require(await XiaomiDrive.RestoreAsync(home, _ => new HttpClient(expired), default) == null &&
+                !File.Exists(file), "Expired login was not invalidated");
+            File.WriteAllText(file, "invalid");
+            Require(await XiaomiDrive.RestoreAsync(home, default) == null, "Invalid session accepted");
+            drive.SaveLogin(home, null);
+            XiaomiDrive.Forget(home);
+            Require(!File.Exists(file), "Sign-out failed");
+            Console.WriteLine("PASS encrypted login restore, offline retention, expiry, corruption and sign-out");
+        }
+        finally { XiaomiDrive.Forget(home); Directory.Delete(home); }
+
         var items = await drive.ListAsync("docs", default);
         Require(items.Count == 2 && items[0] is { IsFolder: true, Name: "子目录" } &&
             items[1] == new DriveItem("doc", "笔记.txt", false, 12, Hash, DateTimeOffset.FromUnixTimeMilliseconds(12345), "2"),
@@ -106,6 +135,7 @@ internal static class LoginTests
                 ("account.xiaomi.com", "/poll") when Pictures == 1 =>
                     Json(new { code = Mode == Scenario.NotApproved ? 1 : 0, userId = Account, location = Callback }),
                 ("i.mi.com", "/sts/offline-test") => Confirm(uri),
+                ("i.mi.com", "/mic/keybag/v1/getEncInfo") when Mode == Scenario.Expired => new(HttpStatusCode.Unauthorized),
                 ("i.mi.com", "/mic/keybag/v1/getEncInfo") => Data(new { e2eeStatus = Mode == Scenario.Encrypted ? "open" : "close" }),
                 ("i.mi.com", "/drive/v2/user/folders/children") => Children(query["parentId"], query["pageNo"], query["limit"]),
                 ("i.mi.com", "/drive/v2/user/files/doc") => Detail(),

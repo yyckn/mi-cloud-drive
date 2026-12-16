@@ -8,11 +8,19 @@ public sealed partial class XiaomiDrive
     public static async Task<XiaomiDrive> SignInAsync(Action<byte[]> displayQr, CancellationToken ct)
     {
         var jar = new CookieContainer();
+        return await CompleteLoginAsync(CreateClient(jar), jar, displayQr, ct).ConfigureAwait(false);
+    }
+
+    private static HttpClient CreateClient(CookieContainer jar)
+    {
         var client = new HttpClient(new SocketsHttpHandler
         {
             CookieContainer = jar, AllowAutoRedirect = false,
-            ConnectTimeout = TimeSpan.FromSeconds(12), AutomaticDecompression = DecompressionMethods.All,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+#if !NETFRAMEWORK
+            ConnectTimeout = TimeSpan.FromSeconds(12),
             PooledConnectionLifetime = TimeSpan.FromMinutes(10)
+#endif
         })
         {
             Timeout = Timeout.InfiniteTimeSpan,
@@ -20,7 +28,7 @@ public sealed partial class XiaomiDrive
         };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("MiSync/1.0 (Windows; Desktop)");
         client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("zh-CN,zh;q=0.9");
-        return await CompleteLoginAsync(client, jar, displayQr, ct).ConfigureAwait(false);
+        return client;
     }
 
     internal static async Task<XiaomiDrive> CompleteLoginAsync(
@@ -101,7 +109,7 @@ public sealed partial class XiaomiDrive
             if (Field(approved, "userId") is { } confirmed && confirmed != accountId)
                 throw new CloudLoginRequiredException("账号信息不一致，请重新扫码。");
 
-            var drive = new XiaomiDrive(client, jar, accountId);
+            var drive = new XiaomiDrive(client, jar, accountId!);
             string stage = "检查加密状态";
             try
             {

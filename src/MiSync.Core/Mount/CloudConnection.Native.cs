@@ -22,7 +22,7 @@ public sealed partial class CloudConnection
         internal struct Callback
         {
             public int Type;
-            public delegate* unmanaged[Stdcall]<Info*, Parameters*, void> Function;
+            public nint Function;
         }
 
         [StructLayout(LayoutKind.Sequential)]

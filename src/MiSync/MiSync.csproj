@@ -16,4 +16,11 @@
     <Resource Include="Assets\Mark.png" />
     <ProjectReference Include="..\MiSync.Core\MiSync.Core.csproj" />
   </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="ModernWpfUI" Version="0.9.6" />
+    <PackageReference Include="Ookii.Dialogs.Wpf" Version="5.0.1" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' != 'net48'">
+    <Page Remove="FrameworkTheme.xaml" />
+  </ItemGroup>
 </Project>

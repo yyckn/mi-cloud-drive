@@ -74,7 +74,7 @@ public sealed partial class XiaomiDrive : IChangeFeed
             indexReady = true;
         }
         catch (Exception ex) when (ex is InvalidDataException or CloudOperationException ||
-            ex is HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
+            ex is StatusError { ResponseCode: HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
                 or HttpStatusCode.BadRequest or HttpStatusCode.Gone or HttpStatusCode.NotImplemented })
         {
             // This endpoint is optional. Never turn unsupported data into a successful

@@ -105,6 +105,13 @@ public sealed partial class CloudConnection : IDisposable
         return ExplorerDrive.Register(root, ProviderId, [.. OwnershipPrefix(root), .. owner], existing);
     }
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private unsafe delegate void CallbackHandler(Native.Info* info, Native.Parameters* range);
+    private static unsafe class Callbacks
+    {
+        internal static readonly CallbackHandler Fetch = OnFetch, Cancel = OnCancel;
+    }
+
     public unsafe void Connect()
     {
         lock (lifetime)
@@ -114,8 +121,8 @@ public sealed partial class CloudConnection : IDisposable
             var entry = Register();
             Native.Callback* callbacks = stackalloc Native.Callback[]
             {
-                new() { Type = 0, Function = &OnFetch },
-                new() { Type = 2, Function = &OnCancel },
+                new() { Type = 0, Function = Marshal.GetFunctionPointerForDelegate(Callbacks.Fetch) },
+                new() { Type = 2, Function = Marshal.GetFunctionPointerForDelegate(Callbacks.Cancel) },
                 new() { Type = -1 }
             };
             context = GCHandle.Alloc(this);
@@ -176,7 +183,6 @@ public sealed partial class CloudConnection : IDisposable
         public string Identity = "";
     }
 
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static unsafe void OnFetch(Native.Info* info, Native.Parameters* range)
     {
         Fetch? fetch = null;
@@ -203,7 +209,6 @@ public sealed partial class CloudConnection : IDisposable
         }
     }
 
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static unsafe void OnCancel(Native.Info* info, Native.Parameters* range)
     {
         try
