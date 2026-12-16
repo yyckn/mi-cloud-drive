@@ -1,5 +1,7 @@
 # 小米云盘PC
 
+[更新日志](CHANGELOG.md) · [安装与版本选择](#windows-安装版)
+
 适用于 Windows 11 x64 的非官方小米云盘客户端，使用 WPF 开发，提供 .NET Framework 4.8 和 .NET 10 两种构建。
 
 ![小米云盘PC 主界面](docs/images/Introduce.png)
