@@ -46,14 +46,50 @@ internal static class LoginTests
                 server.Probes == 1 && server.Pictures == 0, "Restore failed");
             await ExpectAsync<HttpRequestException>(() => XiaomiDrive.RestoreAsync(home, _ => throw new HttpRequestException(), default));
             Require(File.Exists(file), "Transient failure cleared session");
+            foreach (var mode in new[] { Scenario.Forbidden, Scenario.Redirect, Scenario.JsonDenied, Scenario.Uncertain })
+            {
+                using var transient = new Server { Mode = mode };
+                if (mode == Scenario.Uncertain)
+                    await ExpectAsync<InvalidDataException>(() => XiaomiDrive.RestoreAsync(home, _ => new HttpClient(transient), default));
+                else
+                    await ExpectAsync<HttpRequestException>(() => XiaomiDrive.RestoreAsync(home, _ => new HttpClient(transient), default));
+                Require(transient.Closed && File.Exists(file), $"Lost saved login after {mode}");
+            }
+
+            using var once = new Server { Mode = Scenario.Once };
+            using var recovered = await XiaomiDrive.RestoreAsync(home, _ => new HttpClient(once), default);
+            Require(recovered != null && once.Pictures == 0 && once.Probes == 1, "Single 401 forced a new login");
+            once.Mode = Scenario.DeniedWrite;
+            await ExpectAsync<HttpRequestException>(() => recovered!.CreateFolderAsync("0", "offline", default));
+            Require(once.Writes == 1 && once.Probes == 2 && File.Exists(file), "Denied write replayed or login lost");
+
+            // A successful response updates the session. Simulate two restarts without scanning again.
+            var until = DateTime.UtcNow.AddDays(2);
+            mock.UpdateSession(until);
+            await drive.ListAsync("0", default);
+            for (int i = 0; i < 2; i++)
+            {
+                using var fresh = new Server();
+                using var restart = await XiaomiDrive.RestoreAsync(home, jar =>
+                {
+                    var cookie = jar.GetCookies(new Uri("https://i.mi.com/"))["serviceToken"];
+                    Require(cookie?.Value == "updated-offline-fixture" && cookie.Expires.ToUniversalTime() == until,
+                        "Lost session rotation or expiration across restarts");
+                    return new HttpClient(fresh);
+                }, default);
+                Require(restart?.ConfirmedParent == home && fresh.Pictures == 0, "Lost folder after rotation");
+                restart!.SaveLogin(home, home);
+            }
             using var expired = new Server { Mode = Scenario.Expired };
             Require(await XiaomiDrive.RestoreAsync(home, _ => new HttpClient(expired), default) == null &&
                 !File.Exists(file), "Expired login was not invalidated");
             File.WriteAllText(file, "invalid");
             Require(await XiaomiDrive.RestoreAsync(home, default) == null, "Invalid session accepted");
             drive.SaveLogin(home, null);
-            XiaomiDrive.Forget(home);
-            Require(!File.Exists(file), "Sign-out failed");
+            drive.SignOut(home);
+            mock.UpdateSession(until.AddDays(1));
+            await drive.ListAsync("0", default);
+            Require(!File.Exists(file), "Late response restored a signed-out session");
             Console.WriteLine("PASS encrypted login restore, offline retention, expiry, corruption and sign-out");
         }
         finally { XiaomiDrive.Forget(home); Directory.Delete(home); }
@@ -90,17 +126,20 @@ internal static class LoginTests
 
     private enum Scenario
     {
-        Normal, Duplicate, WrongParent, EmptyPage, Expired, Unconfirmed, DifferentAccount, Encrypted, NotApproved, BadPicture
+        Normal, DeniedWrite, Forbidden, Redirect, JsonDenied, Once, Uncertain, Duplicate, WrongParent, EmptyPage, Expired, Unconfirmed, DifferentAccount, Encrypted, NotApproved, BadPicture
     }
 
-    // All HTTP requests terminate here. The jar is newly allocated per case and never persisted.
+    // All requests terminate here. Only synthetic test data is persisted in a temporary folder.
     private sealed class Server : HttpMessageHandler
     {
         private readonly CookieContainer jar = new();
         public Scenario Mode;
-        public int Pictures, Probes, Details;
+        public int Pictures, Probes, Details, Writes;
         public readonly List<int> Pages = [];
         public bool Closed;
+
+        public void UpdateSession(DateTime until) =>
+            jar.Add(new Uri(Callback), new Cookie("serviceToken", "updated-offline-fixture", "/") { Expires = until });
 
         public Task<XiaomiDrive> LoginAsync(CancellationTokenSource? cancel = null) =>
             XiaomiDrive.CompleteLoginAsync(new HttpClient(this), jar, bytes =>
@@ -119,8 +158,22 @@ internal static class LoginTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if (Mode == Scenario.DeniedWrite && request.Method == HttpMethod.Post)
+            {
+                Writes++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            }
             Require(request.Method == HttpMethod.Get, "Unexpected mutation.");
             Uri uri = request.RequestUri!;
+            if (Mode == Scenario.Expired) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+            if (Mode == Scenario.Once)
+            {
+                Mode = Scenario.Normal;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+            }
+            if (Mode == Scenario.Redirect) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found));
+            if (Mode == Scenario.Forbidden) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            if (Mode == Scenario.JsonDenied) return Task.FromResult(Json(new { code = 403 }));
             var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
             HttpResponseMessage response = (uri.Host, uri.AbsolutePath) switch
             {
@@ -135,7 +188,7 @@ internal static class LoginTests
                 ("account.xiaomi.com", "/poll") when Pictures == 1 =>
                     Json(new { code = Mode == Scenario.NotApproved ? 1 : 0, userId = Account, location = Callback }),
                 ("i.mi.com", "/sts/offline-test") => Confirm(uri),
-                ("i.mi.com", "/mic/keybag/v1/getEncInfo") when Mode == Scenario.Expired => new(HttpStatusCode.Unauthorized),
+                ("i.mi.com", "/mic/keybag/v1/getEncInfo") when Mode == Scenario.Uncertain => Data(new { }),
                 ("i.mi.com", "/mic/keybag/v1/getEncInfo") => Data(new { e2eeStatus = Mode == Scenario.Encrypted ? "open" : "close" }),
                 ("i.mi.com", "/drive/v2/user/folders/children") => Children(query["parentId"], query["pageNo"], query["limit"]),
                 ("i.mi.com", "/drive/v2/user/files/doc") => Detail(),
@@ -156,14 +209,13 @@ internal static class LoginTests
 
         private HttpResponseMessage Children(string? parent, string? page, string? limit)
         {
-            if ((parent, page, limit) == ("0", "1", "1"))
+            if (parent == "0" && page == "1")
             {
                 Probes++;
                 return Data(new { records = Array.Empty<object>() });
             }
             Require(parent == "docs" && limit == "100" && page is "1" or "2", "Unexpected folder query.");
             Pages.Add(int.Parse(page!));
-            if (Mode == Scenario.Expired) return new(HttpStatusCode.Unauthorized);
             if (Mode == Scenario.EmptyPage) return Data(new { hasMore = true, records = Array.Empty<object>() });
             var folder = new { id = "sub", type = "folder", name = "子目录", parentId = Mode == Scenario.WrongParent ? "other" : parent };
             if (page == "1") return Data(new

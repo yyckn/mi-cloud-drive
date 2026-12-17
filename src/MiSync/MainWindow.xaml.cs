@@ -72,11 +72,39 @@ public partial class MainWindow : Window
 
     private void RefreshClick(object sender, RoutedEventArgs e) => startLogin();
 
-    private async void BeginLogin()
+    private async Task<XiaomiDrive?> RestoreWithRetryAsync(CancellationToken ct)
+    {
+        int delay = 5;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { return await XiaomiDrive.RestoreAsync(PreviousHome, ct); }
+            catch (HttpRequestException) when (!ct.IsCancellationRequested)
+            {
+                SetStatus("等待重试", Warning);
+                QrMessage.Text = $"暂时无法验证登录，已保留登录记录。{delay} 秒后自动重试。";
+                Refresh.IsEnabled = true;
+                RefreshText.Text = "立即重试";
+                ScanAgain.Visibility = Visibility.Visible;
+                await Task.Delay(TimeSpan.FromSeconds(delay), ct);
+                delay = Math.Min(120, delay * 2);
+                QrMessage.Text = "正在检查登录状态…";
+                Refresh.IsEnabled = false;
+            }
+        }
+    }
+
+    private void ScanAgainClick(object sender, RoutedEventArgs e) => BeginLoginCore(true);
+
+    private void BeginLogin() => BeginLoginCore(false);
+
+    private async void BeginLoginCore(bool scanAgain)
     {
         login?.Cancel();
         using var request = new CancellationTokenSource();
         login = request;
+        ScanAgain.Visibility = Visibility.Collapsed;
+        RefreshText.Text = "刷新二维码";
         Qr.Source = null;
         QrMessage.Text = "正在获取二维码…";
         QrHint.Visibility = QrLoading.Visibility = Visibility.Visible;
@@ -85,8 +113,10 @@ public partial class MainWindow : Window
         try
         {
             QrMessage.Text = "正在检查登录状态…";
-            var previous = await XiaomiDrive.RestoreAsync(PreviousHome, request.Token);
+            var previous = scanAgain ? null : await RestoreWithRetryAsync(request.Token);
             if (closing || login != request) { previous?.Dispose(); return; }
+            RefreshText.Text = "刷新二维码";
+            ScanAgain.Visibility = Visibility.Collapsed;
             QrMessage.Text = "正在获取二维码…";
             var signedIn = previous ?? await XiaomiDrive.SignInAsync(bytes =>
             {
@@ -124,7 +154,15 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (login == request && !closing) LoginError(Describe(ex));
+            if (login == request && !closing)
+            {
+                LoginError(Describe(ex));
+                if (File.Exists(Path.Combine(PreviousHome, "login.bin")))
+                {
+                    RefreshText.Text = "立即重试";
+                    ScanAgain.Visibility = Visibility.Visible;
+                }
+            }
         }
         finally
         {
@@ -266,7 +304,7 @@ public partial class MainWindow : Window
             {
                 if (!Current()) return;
                 SetStatus("等待重试", Warning);
-                SetStep("网络连接中断", s);
+                SetStep("暂时无法同步", s);
             });
             await runner.RunAsync(progress, completed, retrying, control.Token);
         }
@@ -342,9 +380,9 @@ public partial class MainWindow : Window
 
     private void ResetLogin()
     {
-        if (drive is XiaomiDrive)
+        if (drive is XiaomiDrive account)
         {
-            try { XiaomiDrive.Forget(PreviousHome); }
+            try { account.SignOut(PreviousHome); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 MessageBox.Show(this, "未能清除本机登录，请检查文件权限后重试。", "退出登录");

@@ -7,6 +7,10 @@ namespace MiSync.Core.Cloud;
 public sealed partial class XiaomiDrive
 {
     private sealed record Session(string User, string Token, DateTime Expiry, string? Parent);
+    private readonly object sessionLock = new();
+    private string? sessionHome;
+    private Session? saved;
+    private bool disposed;
     public string? ConfirmedParent { get; private set; }
     private static string SessionPath(string home) => Path.Combine(home, "login.bin");
 
@@ -17,10 +21,48 @@ public sealed partial class XiaomiDrive
 
     public void SaveLogin(string home, string? parent)
     {
-        var token = cookies?.GetCookies(Origin)["serviceToken"];
-        if (token == null || string.IsNullOrEmpty(token.Value)) throw new IOException("登录凭据已过期。");
-        var raw = JsonSerializer.SerializeToUtf8Bytes(new Session(AccountId, token.Value,
-            token.Expires == DateTime.MinValue ? DateTime.MaxValue : token.Expires.ToUniversalTime(), parent));
+        lock (sessionLock)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (sessionHome != home) saved = null;
+            sessionHome = home;
+            ConfirmedParent = parent;
+            PersistSession(home);
+        }
+    }
+
+    public void SignOut(string home)
+    {
+        lock (sessionLock)
+        {
+            Forget(home);
+            sessionHome = null;
+            saved = null;
+        }
+    }
+
+    // Read the current jar inside the lock so a slower response cannot overwrite a newer session.
+    private void SaveChanges()
+    {
+        lock (sessionLock)
+        {
+            if (disposed || sessionHome == null) return;
+            try { PersistSession(sessionHome); }
+            // A local cache error must not turn a completed cloud mutation into a failed one.
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException) { }
+        }
+    }
+
+    private void PersistSession(string home)
+    {
+        var current = cookies?.GetCookies(Origin);
+        var token = current?["serviceToken"];
+        if (token == null || token.Expired || string.IsNullOrEmpty(token.Value) || current?["userId"]?.Value != AccountId)
+            throw new CloudLoginRequiredException();
+        var next = new Session(AccountId, token.Value,
+            token.Expires == DateTime.MinValue ? DateTime.MaxValue : token.Expires.ToUniversalTime(), ConfirmedParent);
+        if (next == saved) return;
+        var raw = JsonSerializer.SerializeToUtf8Bytes(next);
         var path = SessionPath(home);
         var tmp = path + "." + Guid.NewGuid().ToString("N");
         try
@@ -28,7 +70,7 @@ public sealed partial class XiaomiDrive
             Directory.CreateDirectory(home);
             File.WriteAllBytes(tmp, ProtectedData.Protect(raw, null, DataProtectionScope.CurrentUser));
             File.Move(tmp, path, true);
-            ConfirmedParent = parent;
+            saved = next;
         }
         finally { CryptographicOperations.ZeroMemory(raw); File.Delete(tmp); }
     }
@@ -57,7 +99,9 @@ public sealed partial class XiaomiDrive
 
         var jar = new CookieContainer();
         jar.Add(Origin, new Cookie("userId", data.User, "/") { Secure = true });
-        jar.Add(Origin, new Cookie("serviceToken", data.Token, "/") { Secure = true, HttpOnly = true });
+        var token = new Cookie("serviceToken", data.Token, "/") { Secure = true, HttpOnly = true };
+        if (data.Expiry != DateTime.MaxValue) token.Expires = data.Expiry;
+        jar.Add(Origin, token);
         var drive = new XiaomiDrive(factory(jar), jar, data.User) { ConfirmedParent = data.Parent };
         try
         {
@@ -65,6 +109,9 @@ public sealed partial class XiaomiDrive
             _ = Records(await drive.ChildrenAsync("0", 1, 1, ct).ConfigureAwait(false));
             if (jar.GetCookies(Origin)["userId"]?.Value != data.User)
                 throw new CloudLoginRequiredException();
+            drive.saved = data;
+            drive.sessionHome = home;
+            drive.SaveChanges();
             return drive;
         }
         catch (CloudLoginRequiredException) { drive.Dispose(); Forget(home); return null; }

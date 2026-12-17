@@ -137,7 +137,7 @@ public sealed partial class XiaomiDrive
         {
             case "close": return;
             case "open": throw new CloudLoginRequiredException("此账号开启了端到端加密，小米云盘PC暂不支持，未传输文件。");
-            default: throw new CloudLoginRequiredException("无法确认云盘加密状态，已停止同步。");
+            default: throw new InvalidDataException("无法确认云盘加密状态，已停止同步，请稍后重试。");
         }
     }
 
