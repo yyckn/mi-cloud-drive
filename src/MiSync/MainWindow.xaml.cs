@@ -261,6 +261,13 @@ public partial class MainWindow : Window
             if (message.StartsWith("已下载 ", StringComparison.Ordinal)) downloads++;
             SetStep(message, $"本次运行已上传 {uploaded} 个，下载 {downloads} 个");
         });
+        void Verifying(string message) => Dispatcher.InvokeAsync(() =>
+        {
+            if (!Current()) return;
+            SetStatus("验证登录中", Warning);
+            SetStep("正在重新验证登录", message);
+        });
+        if (account is XiaomiDrive client) client.VerificationStatus += Verifying;
         MountedDrive? session = null;
         try
         {
@@ -324,6 +331,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            if (account is XiaomiDrive clientToDetach) clientToDetach.VerificationStatus -= Verifying;
             mounted = null;
             runner = null;
             OpenDrive.IsEnabled = SyncNow.IsEnabled = StartStop.IsEnabled = false;
@@ -354,11 +362,12 @@ public partial class MainWindow : Window
                 FolderHint.ToolTip = FolderHint.Text = "切换失败，正在重新连接原位置。" + error;
             }
         }
-        if (loginError != null && !closing)
+        if (loginError != null && !closing && !control.IsCancellationRequested)
         {
             ResetLogin();
             LoginError(loginError);
-            RestoreWindow();
+            if (!IsVisible)
+                tray?.ShowBalloonTip(6000, Title, loginError, System.Windows.Forms.ToolTipIcon.Warning);
         }
     }
 

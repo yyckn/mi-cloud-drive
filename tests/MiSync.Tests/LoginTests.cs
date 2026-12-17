@@ -80,9 +80,38 @@ internal static class LoginTests
                 Require(restart?.ConfirmedParent == home && fresh.Pictures == 0, "Lost folder after rotation");
                 restart!.SaveLogin(home, home);
             }
+            var waits = new List<double>();
+            Task FastForward(TimeSpan wait, CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                waits.Add(wait.TotalSeconds);
+                return Task.CompletedTask;
+            }
+
+            using var burst = new Server { Rejections = 3 };
+            using var resumed = await XiaomiDrive.RestoreAsync(home, _ => new HttpClient(burst), default, FastForward);
+            Require(resumed != null && burst.Pictures == 0 && waits.SequenceEqual(new double[] { 5, 20 }),
+                "A short authorization outage lost the saved session");
+            waits.Clear();
+            burst.Rejections = 2;
+            burst.UseApiCode = true;
+            await ExpectAsync<HttpRequestException>(() => resumed!.ListAsync("docs", default));
+            Require(waits.SequenceEqual(new double[] { 5 }) && File.Exists(file) &&
+                (await resumed!.ListAsync("docs", default)).Count == 2, "Running session did not recover after two API errors");
+            using var stop = new CancellationTokenSource();
+            burst.Rejections = 4;
+            resumed!.VerificationDelay = (_, token) => { stop.Cancel(); return Task.Delay(1, token); };
+            await ExpectAsync<OperationCanceledException>(() => resumed.ListAsync("docs", stop.Token));
+            Require(File.Exists(file), "Cancelling revalidation removed the login");
+            waits.Clear();
             using var expired = new Server { Mode = Scenario.Expired };
-            Require(await XiaomiDrive.RestoreAsync(home, _ => new HttpClient(expired), default) == null &&
-                !File.Exists(file), "Expired login was not invalidated");
+            Require(await XiaomiDrive.RestoreAsync(home, _ => new HttpClient(expired), default, FastForward) == null &&
+                !File.Exists(file) && waits.SequenceEqual(new double[] { 5, 20, 60 }), "Persistent denial not verified");
+            string events = File.ReadAllText(Path.Combine(home, "login-events.log"));
+            Require(events.Contains("HTTP 401") && events.Contains("API 3") && events.Contains("recovered") &&
+                !events.Contains(Account) && !events.Contains("fixture") && !events.Contains("docs") && !events.Contains(home),
+                "Incomplete or unsafe login diagnostics");
+            Console.WriteLine("PASS delayed authorization recovery, cancellation, persistent denial and private diagnostics");
             File.WriteAllText(file, "invalid");
             Require(await XiaomiDrive.RestoreAsync(home, default) == null, "Invalid session accepted");
             drive.SaveLogin(home, null);
@@ -92,7 +121,12 @@ internal static class LoginTests
             Require(!File.Exists(file), "Late response restored a signed-out session");
             Console.WriteLine("PASS encrypted login restore, offline retention, expiry, corruption and sign-out");
         }
-        finally { XiaomiDrive.Forget(home); Directory.Delete(home); }
+        finally
+        {
+            XiaomiDrive.Forget(home);
+            File.Delete(Path.Combine(home, "login-events.log"));
+            Directory.Delete(home);
+        }
 
         var items = await drive.ListAsync("docs", default);
         Require(items.Count == 2 && items[0] is { IsFolder: true, Name: "子目录" } &&
@@ -105,6 +139,7 @@ internal static class LoginTests
             mock.Mode = scenario;
             await ExpectAsync<InvalidDataException>(() => drive.ListAsync("docs", default));
         }
+        drive.VerificationDelay = (_, _) => Task.CompletedTask;
         mock.Mode = Scenario.Expired;
         await ExpectAsync<CloudLoginRequiredException>(() => drive.ListAsync("docs", default));
 
@@ -134,7 +169,8 @@ internal static class LoginTests
     {
         private readonly CookieContainer jar = new();
         public Scenario Mode;
-        public int Pictures, Probes, Details, Writes;
+        public int Pictures, Probes, Details, Writes, Rejections;
+        public bool UseApiCode;
         public readonly List<int> Pages = [];
         public bool Closed;
 
@@ -165,6 +201,11 @@ internal static class LoginTests
             }
             Require(request.Method == HttpMethod.Get, "Unexpected mutation.");
             Uri uri = request.RequestUri!;
+            if (Rejections > 0)
+            {
+                Rejections--;
+                return Task.FromResult(UseApiCode ? Json(new { code = 3 }) : new HttpResponseMessage(HttpStatusCode.Unauthorized));
+            }
             if (Mode == Scenario.Expired) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
             if (Mode == Scenario.Once)
             {

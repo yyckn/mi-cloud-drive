@@ -10,6 +10,23 @@ public sealed partial class XiaomiDrive
     private readonly object sessionLock = new();
     private string? sessionHome;
     private Session? saved;
+    private string? diagnosticHome;
+
+    // Only fixed categories and allowlisted status codes. Never pass a URL or exception message.
+    private void RecordLoginEvent(string category)
+    {
+        lock (sessionLock)
+        {
+            if (disposed || diagnosticHome == null) return;
+            try
+            {
+                var file = new FileInfo(Path.Combine(diagnosticHome, "login-events.log"));
+                if (file.Exists && file.Length >= 32768) file.Delete();
+                File.AppendAllText(file.FullName, $"{DateTimeOffset.Now:O} {category}{Environment.NewLine}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
     private bool disposed;
     public string? ConfirmedParent { get; private set; }
     private static string SessionPath(string home) => Path.Combine(home, "login.bin");
@@ -25,7 +42,7 @@ public sealed partial class XiaomiDrive
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             if (sessionHome != home) saved = null;
-            sessionHome = home;
+            diagnosticHome = sessionHome = home;
             ConfirmedParent = parent;
             PersistSession(home);
         }
@@ -36,7 +53,7 @@ public sealed partial class XiaomiDrive
         lock (sessionLock)
         {
             Forget(home);
-            sessionHome = null;
+            diagnosticHome = sessionHome = null;
             saved = null;
         }
     }
@@ -78,7 +95,8 @@ public sealed partial class XiaomiDrive
     public static Task<XiaomiDrive?> RestoreAsync(string home, CancellationToken ct) =>
         RestoreAsync(home, CreateClient, ct);
 
-    internal static async Task<XiaomiDrive?> RestoreAsync(string home, Func<CookieContainer,HttpClient> factory, CancellationToken ct)
+    internal static async Task<XiaomiDrive?> RestoreAsync(string home, Func<CookieContainer,HttpClient> factory,
+        CancellationToken ct, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         string path = SessionPath(home);
         if (!File.Exists(path)) return null;
@@ -102,7 +120,8 @@ public sealed partial class XiaomiDrive
         var token = new Cookie("serviceToken", data.Token, "/") { Secure = true, HttpOnly = true };
         if (data.Expiry != DateTime.MaxValue) token.Expires = data.Expiry;
         jar.Add(Origin, token);
-        var drive = new XiaomiDrive(factory(jar), jar, data.User) { ConfirmedParent = data.Parent };
+        var drive = new XiaomiDrive(factory(jar), jar, data.User) { ConfirmedParent = data.Parent, diagnosticHome = home };
+        if (delay != null) drive.VerificationDelay = delay;
         try
         {
             await drive.CheckEncryptionAsync(ct).ConfigureAwait(false);
@@ -114,7 +133,13 @@ public sealed partial class XiaomiDrive
             drive.SaveChanges();
             return drive;
         }
-        catch (CloudLoginRequiredException) { drive.Dispose(); Forget(home); return null; }
+        catch (CloudLoginRequiredException)
+        {
+            drive.Dispose();
+            ct.ThrowIfCancellationRequested();
+            Forget(home);
+            return null;
+        }
         catch { drive.Dispose(); throw; }
     }
 }

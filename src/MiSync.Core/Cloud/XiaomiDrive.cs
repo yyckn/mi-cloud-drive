@@ -158,27 +158,62 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
         catch (AuthorizationFailure first)
         {
             if (cookies == null) throw new CloudLoginRequiredException();
-            // Confirm with an independent read. Never replay a failed write or follow a redirect.
-            try
-            {
-                if (path.StartsWith("/mic/keybag/", StringComparison.Ordinal))
-                    return await SendAsync(path, null, ct, false).ConfigureAwait(false);
-                _ = Records(await SendAsync(ChildrenPath("0", 1, 1), null, ct, false).ConfigureAwait(false));
-                SaveChanges();
-            }
-            catch (AuthorizationFailure second)
-            {
-                if (first.Expired && second.Expired)
-                    throw new CloudLoginRequiredException("小米云盘两次拒绝了登录授权，请重新扫码。");
-                throw new HttpRequestException("暂时无法验证云盘授权。");
-            }
-            throw new HttpRequestException("云盘暂时拒绝了本次操作，账号仍已登录。");
+            bool encryption = path.StartsWith("/mic/keybag/", StringComparison.Ordinal);
+            string probe = encryption ? path : ChildrenPath("0", 1, 1);
+            var result = await VerifyAccessAsync(first, probe, ct).ConfigureAwait(false);
+            if (body == null && path == probe) return result;
+            // The sync runner reconciles the next pass. Never replay a mutation here.
+            throw new HttpRequestException("登录验证已恢复，正在重新核对云盘。");
         }
     }
 
-    private sealed class AuthorizationFailure(bool expired) : Exception
+    private sealed class AuthorizationFailure(string code, bool expired) : Exception
     {
+        internal string Code { get; } = code;
         internal bool Expired { get; } = expired;
+    }
+
+    private readonly SemaphoreSlim verification = new(1, 1);
+    internal Func<TimeSpan, CancellationToken, Task> VerificationDelay { get; set; } = Task.Delay;
+    public event Action<string>? VerificationStatus;
+
+    private async Task<JsonElement> VerifyAccessAsync(AuthorizationFailure first, string probe, CancellationToken ct)
+    {
+        await verification.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            string kind = probe.StartsWith("/mic/keybag/", StringComparison.Ordinal) ? "encryption" : "root";
+            RecordLoginEvent($"first {first.Code} check={kind}");
+            foreach (int seconds in new[] { 0, 5, 20, 60 })
+            {
+                if (seconds > 0)
+                {
+                    VerificationStatus?.Invoke($"云盘暂时拒绝访问，{seconds} 秒后重新验证。");
+                    await VerificationDelay(TimeSpan.FromSeconds(seconds), ct).ConfigureAwait(false);
+                }
+                try
+                {
+                    var data = await SendAsync(probe, null, ct, false).ConfigureAwait(false);
+                    if (kind == "root") _ = Records(data);
+                    SaveChanges();
+                    RecordLoginEvent($"check={kind} recovered");
+                    return data;
+                }
+                catch (AuthorizationFailure rejected)
+                {
+                    RecordLoginEvent($"check={kind} delay={seconds} {rejected.Code}");
+                    if (!first.Expired || !rejected.Expired)
+                        throw new HttpRequestException("暂时无法验证云盘授权。");
+                    if (seconds == 60)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        throw new CloudLoginRequiredException($"云盘持续拒绝授权（{rejected.Code}），同步已暂停。请重新扫码。");
+                    }
+                }
+            }
+            throw new HttpRequestException("暂时无法验证云盘授权。");
+        }
+        finally { verification.Release(); }
     }
 
     private async Task<JsonElement> SendAsync(string path, Dictionary<string, string>? body, CancellationToken ct, bool allowEmpty)
@@ -207,13 +242,13 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
                 throw new CloudLoginRequiredException("账号信息已变化，请重新扫码。");
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ||
                 (int)response.StatusCode is >= 300 and < 400)
-                throw new AuthorizationFailure(response.StatusCode == HttpStatusCode.Unauthorized);
+                throw new AuthorizationFailure($"HTTP {(int)response.StatusCode}", response.StatusCode == HttpStatusCode.Unauthorized);
             if (!response.IsSuccessStatusCode)
                 throw new StatusError($"小米云盘暂时不可用（HTTP {(int)response.StatusCode}）。", response.StatusCode);
             var json = await ReadJsonAsync(response, timeout.Token).ConfigureAwait(false);
             var code = Required(json, "code");
             if (code is "401" or "403" or "70016" or "3")
-                throw new AuthorizationFailure(code is "401" or "70016" or "3");
+                throw new AuthorizationFailure($"API {code}", code is "401" or "70016" or "3");
             if (code != "0")
                 throw new CloudOperationException(code switch
                 {
