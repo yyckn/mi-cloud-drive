@@ -25,6 +25,7 @@ internal static class LoginTests
 
     public static async Task RunAsync()
     {
+        await PersistentRenewalAsync();
         await RenewalAsync();
         using var mock = new Server();
         using var drive = await mock.LoginAsync();
@@ -34,6 +35,7 @@ internal static class LoginTests
         try
         {
             drive.SaveLogin(home, home);
+            Require(!drive.HasSavedRenewal, "Missing account authorization presented as persistent");
             var file = Path.Combine(home, "login.bin");
             Require(!File.ReadAllText(file).Contains("invalid-offline-fixture"), "Plaintext session");
             using var server = new Server();
@@ -160,6 +162,89 @@ internal static class LoginTests
         Require(cancelled.Pictures == 1 && cancelled.Probes == 0 && cancelled.Closed, "Cancellation did not stop login.");
     }
 
+    private static readonly Uri LoginEndpoint = new("https://account.xiaomi.com/pass/serviceLogin");
+
+    private static async Task PersistentRenewalAsync()
+    {
+        string home = Directory.CreateTempSubdirectory("MiSync-Persist-").FullName;
+        string path = Path.Combine(home, "login.bin");
+        try
+        {
+            using (var qr = new Server())
+            {
+                qr.AddLoginState();
+                using var initial = await qr.LoginAsync();
+                qr.UpdateSession(DateTime.UtcNow.AddMinutes(3));
+                initial.SaveLogin(home, home);
+            }
+            Require(!File.ReadAllText(path).Contains("persistent-fixture"), "Unprotected account session");
+            int grants = 0, connections = 0;
+            bool offline = false;
+            string expected = "persistent-fixture";
+            HttpClient RestoreClient(CookieContainer jar)
+            {
+                connections++;
+                var accountCookies = jar.GetCookies(LoginEndpoint);
+                if (accountCookies.Count > 0)
+                {
+                    Require(accountCookies.Count == 1 && accountCookies["fixture"]?.Value == expected &&
+                        jar.GetCookies(new Uri(Callback)).Count == 0 &&
+                        jar.GetCookies(new Uri("https://account.xiaomi.com/other")).Count == 0,
+                        "Renewal persistence was not scoped to the login endpoint");
+                    return new HttpClient(new Server { jar = jar, Mode = offline ? Scenario.Offline : Scenario.Renew });
+                }
+                if (jar.GetCookies(new Uri(Callback))["userId"] != null)
+                    return new HttpClient(new Server { jar = jar, Mode = Scenario.Expired });
+                grants++;
+                return new HttpClient(new Server { jar = jar, candidate = true });
+            }
+            Task Skip(TimeSpan _, CancellationToken token) => Task.CompletedTask;
+            using (var first = await XiaomiDrive.RestoreAsync(home, RestoreClient, default, Skip))
+            {
+                Require(first?.ConfirmedParent == home && first.HasSavedRenewal && grants == 1 &&
+                    File.ReadAllText(Path.Combine(home, "login-events.log")).Contains("renew before-expiry"),
+                    "Did not renew before expiry after restart");
+                Require((await first!.ListAsync("docs", default)).Count == 2 && grants == 1, "Repeated early renewal");
+            }
+            expected = "rotated-fixture";
+            using (var second = await XiaomiDrive.RestoreAsync(home, RestoreClient, default, Skip))
+                Require(second?.ConfirmedParent == home && grants == 2, "HTTP 401 after second restart lost rotated authorization");
+
+            // Exercise an already-expired cloud session with a still-valid login.
+            using (var qr = new Server())
+            {
+                qr.AddLoginState();
+                using var initial = await qr.LoginAsync();
+                qr.UpdateSession(DateTime.UtcNow.AddSeconds(1));
+                initial.SaveLogin(home, home);
+            }
+            await Task.Delay(1150);
+            expected = "persistent-fixture";
+            offline = true;
+            await ExpectAsync<HttpRequestException>(() => XiaomiDrive.RestoreAsync(home, RestoreClient, default, Skip));
+            Require(File.Exists(path), "Transient failure removed saved renewal");
+            offline = false;
+            using (var after = await XiaomiDrive.RestoreAsync(home, RestoreClient, default, Skip))
+            {
+                Require(after?.ConfirmedParent == home && connections == 12 &&
+                    File.ReadAllText(Path.Combine(home, "login-events.log")).Contains("restore cloud-expired"),
+                    "Offline expiry could not be recovered");
+                after!.SignOut(home);
+                Require(!after.HasSavedRenewal, "Sign-out retained renewal");
+            }
+            Require(await XiaomiDrive.RestoreAsync(home, RestoreClient, default, Skip) == null &&
+                !File.Exists(path), "Signed-out account restored");
+            Require(!File.ReadAllText(Path.Combine(home, "login-events.log")).Contains("fixture"), "Sensitive diagnostic");
+            Console.WriteLine("PASS persistent login, scoped cookies, proactive and post-expiry renewal, rotation, offline retry, sign-out");
+        }
+        finally
+        {
+            XiaomiDrive.Forget(home);
+            File.Delete(Path.Combine(home, "login-events.log"));
+            Directory.Delete(home);
+        }
+    }
+
     private static async Task RenewalAsync()
     {
         string home = Directory.CreateTempSubdirectory("MiSync-Renew-").FullName;
@@ -214,22 +299,31 @@ internal static class LoginTests
 
     private enum Scenario
     {
-        Renew, WrongGrant, WrongCallback, Challenge, UnknownLocation, EncryptedGrant, BadRoot,
+        Offline, Renew, WrongGrant, WrongCallback, Challenge, UnknownLocation, EncryptedGrant, BadRoot,
         Normal, DeniedWrite, Forbidden, Redirect, JsonDenied, Once, Uncertain, Duplicate, WrongParent, EmptyPage, Expired, Unconfirmed, DifferentAccount, Encrypted, NotApproved, BadPicture
     }
 
     // All requests terminate here. Only synthetic test data is persisted in a temporary folder.
     private sealed class Server : HttpMessageHandler
     {
-        private CookieContainer jar = new();
+        internal CookieContainer jar = new();
         public int Renewals, Callbacks;
         public Server? Candidate;
-        private bool candidate;
+        internal bool candidate;
         public Scenario Mode = Scenario.Normal;
         public int Pictures, Probes, Details, Writes, Rejections;
         public bool UseApiCode;
         public readonly List<int> Pages = [];
         public bool Closed;
+
+        public void AddLoginState()
+        {
+            var expiry = DateTime.UtcNow.AddDays(2);
+            jar.Add(LoginEndpoint, new Cookie("fixture", "persistent-fixture", "/") { Secure = true, Expires = expiry, HttpOnly = true });
+            jar.Add(LoginEndpoint, new Cookie("transient", "session-only", "/") { Secure = true });
+            jar.Add(LoginEndpoint, new Cookie("discard", "discard", "/") { Secure = true, Expires = expiry, Discard = true });
+            jar.Add(LoginEndpoint, new Cookie("insecure", "insecure", "/") { Expires = expiry });
+        }
 
         public void UpdateSession(DateTime until) =>
             jar.Add(new Uri(Callback), new Cookie("serviceToken", "updated-offline-fixture", "/") { Expires = until });
@@ -273,6 +367,11 @@ internal static class LoginTests
             }
             Require(request.Method == HttpMethod.Get, "Unexpected mutation.");
             Uri uri = request.RequestUri!;
+            if (Mode == Scenario.Offline) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            if (uri.AbsolutePath == LoginEndpoint.AbsolutePath && Mode == Scenario.Renew &&
+                jar.GetCookies(LoginEndpoint)["fixture"] != null)
+                jar.Add(LoginEndpoint, new Cookie("fixture", "rotated-fixture", LoginEndpoint.AbsolutePath)
+                    { Secure = true, HttpOnly = true, Expires = DateTime.UtcNow.AddDays(3) });
             if ((!candidate || Mode == Scenario.Renew) && Mode is Scenario.Renew or Scenario.WrongGrant or
                 Scenario.WrongCallback or Scenario.Challenge or Scenario.UnknownLocation or Scenario.EncryptedGrant or Scenario.BadRoot)
             {

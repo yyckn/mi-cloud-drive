@@ -129,6 +129,8 @@ public sealed partial class XiaomiDrive
                 throw new CloudLoginRequiredException($"{stage}时遇到问题。{ex.Message}");
             }
             drive.accountClient = client;
+            drive.accountJar = jar;
+            drive.CaptureRenewal();
             drive.renewalFactory = renewalFactory;
             handedOff = true;
             return drive;

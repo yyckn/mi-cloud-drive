@@ -5,16 +5,42 @@ namespace MiSync.Core.Cloud;
 
 public sealed partial class XiaomiDrive
 {
-    // Only the live client that completed this app's QR login can ask the account
-    // service for a new cloud grant. Never persist or import account-wide cookies.
+    // The account client is separate from the cloud connection after restore or renewal.
     private HttpClient? accountClient;
     private Func<CookieContainer, HttpClient>? renewalFactory;
 
-    // Called under verification. Keep the candidate isolated until its account,
+    private long nextRenewalCheck;
+
+    // Sync polls also cover resume from sleep. If the server supplied an expiry,
+    // renew before sending an operation, with a cooldown for short-lived grants.
+    private async Task RenewIfDueAsync(CancellationToken ct)
+    {
+        if (accountClient == null || Environment.TickCount64 < Interlocked.Read(ref nextRenewalCheck)) return;
+        var token = cookies?.GetCookies(Origin)["serviceToken"];
+        if (token == null || token.Expires == DateTime.MinValue ||
+            token.Expires.ToUniversalTime() > DateTime.UtcNow.AddMinutes(5)) return;
+
+        await verification.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (Environment.TickCount64 < Interlocked.Read(ref nextRenewalCheck)) return;
+            RecordLoginEvent("renew before-expiry");
+            try { await TryRenewAsync(EncryptionPath, ct).ConfigureAwait(false); }
+            catch (HttpRequestException) when (!ct.IsCancellationRequested)
+            {
+                // A temporary failure must not interrupt a still-valid cloud session.
+            }
+        }
+        finally { verification.Release(); }
+    }
+
+    // Called under verification or while restoring a private instance.
+    // Keep the candidate isolated until its account,
     // encryption settings and root listing have all been checked.
     private async Task<JsonElement?> TryRenewAsync(string probe, CancellationToken ct)
     {
-        VerificationStatus?.Invoke("正在通过本次扫码登录重新申请云盘授权…");
+        Interlocked.Exchange(ref nextRenewalCheck, Environment.TickCount64 + 300_000);
+        VerificationStatus?.Invoke("正在向小米申请更新云盘授权…");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(35));
         var token = timeout.Token;
@@ -25,6 +51,11 @@ public sealed partial class XiaomiDrive
         try
         {
             var endpoint = await LoginEndpointAsync(next.Client, token).ConfigureAwait(false);
+            if (endpoint.IdnHost != AccountLogin.IdnHost)
+            {
+                RecordLoginEvent("renew unsupported-host");
+                return null;
+            }
             stage = "account";
             using var response = await accountClient!.GetAsync(endpoint, token).ConfigureAwait(false);
             string? location;
@@ -35,6 +66,7 @@ public sealed partial class XiaomiDrive
                 if (!response.IsSuccessStatusCode)
                 {
                     RecordLoginEvent($"renew account HTTP {(int)response.StatusCode}");
+                    if (TransientLoginStatus(response.StatusCode)) throw new HttpRequestException("小米账号服务暂时不可用。");
                     return null;
                 }
                 var approval = await ReadJsonAsync(response, token).ConfigureAwait(false);
@@ -59,6 +91,7 @@ public sealed partial class XiaomiDrive
                 if ((int)callback.StatusCode >= 400)
                 {
                     RecordLoginEvent($"renew callback HTTP {(int)callback.StatusCode}");
+                    if (TransientLoginStatus(callback.StatusCode)) throw new HttpRequestException("小米云服务暂时不可用。");
                     return null;
                 }
             }
@@ -77,6 +110,7 @@ public sealed partial class XiaomiDrive
             {
                 token.ThrowIfCancellationRequested();
                 ObjectDisposedException.ThrowIf(disposed, this);
+                CaptureRenewal();
                 previous = connection;
                 connection = next;
                 adopted = true;
@@ -94,7 +128,7 @@ public sealed partial class XiaomiDrive
         catch (CloudLoginRequiredException) when (stage == "entry")
         {
             RecordLoginEvent("renew entry unavailable");
-            return null;
+            throw new HttpRequestException("小米登录入口暂时不可用。");
         }
         catch (CloudLoginRequiredException)
         {
@@ -118,4 +152,7 @@ public sealed partial class XiaomiDrive
         }
         finally { if (!adopted) next.Client.Dispose(); }
     }
+
+    private static bool TransientLoginStatus(HttpStatusCode code) =>
+        code == HttpStatusCode.RequestTimeout || (int)code == 429 || (int)code >= 500;
 }

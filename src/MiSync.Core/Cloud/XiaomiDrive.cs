@@ -32,6 +32,8 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
         lock (sessionLock)
         {
             disposed = true;
+            accountJar = null;
+            renewal = null;
             sessionHome = null;
             saved = null;
         }
@@ -151,12 +153,17 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
 
     private async Task<JsonElement> RequestAsync(string path, Dictionary<string, string>? body, CancellationToken ct, bool allowEmpty = false)
     {
+        await RenewIfDueAsync(ct).ConfigureAwait(false);
         var active = connection;
         try
         {
             var data = await SendAsync(active, path, body, ct, allowEmpty).ConfigureAwait(false);
             SaveChanges();
             return data;
+        }
+        catch (ObjectDisposedException) when (active != connection)
+        {
+            throw new HttpRequestException("云盘登录已更新，请重新核对。");
         }
         catch (AuthorizationFailure first)
         {
@@ -186,7 +193,7 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
         {
             if (active != connection) throw new HttpRequestException("登录已更新，请重新核对云盘。");
             string kind = probe == EncryptionPath ? "encryption" : "root";
-            string source = accountClient == null ? "saved" : "qr";
+            string source = !restored ? "qr" : accountClient == null ? "saved" : "restored";
             RecordLoginEvent($"first {first.Code} check={kind} session={source}");
             foreach (int seconds in new[] { 0, 5, 20, 60 })
             {

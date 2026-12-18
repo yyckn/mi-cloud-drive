@@ -6,7 +6,54 @@ namespace MiSync.Core.Cloud;
 
 public sealed partial class XiaomiDrive
 {
-    private sealed record Session(string User, string Token, DateTime Expiry, string? Parent);
+    private sealed record Session(string User, string Token, DateTime Expiry, string? Parent,
+        LoginCookie[]? Renewal = null);
+    private sealed record LoginCookie(string Name, string Value, DateTime Expiry);
+
+    // Only the dedicated HTTPS login endpoint can receive the restored session.
+    // Do not import browser data or turn session-only cookies into persistent ones.
+    private static readonly Uri AccountLogin = new("https://account.xiaomi.com/pass/serviceLogin");
+    private CookieContainer? accountJar;
+    private LoginCookie[]? renewal;
+    private bool restored;
+
+    public bool HasSavedRenewal
+    {
+        get { lock (sessionLock) return saved?.Renewal?.Any(c => c.Expiry > DateTime.UtcNow) == true; }
+    }
+
+    private void CaptureRenewal()
+    {
+        if (accountJar == null) return;
+        var persistent = accountJar.GetCookies(AccountLogin).Cast<Cookie>()
+            .Where(c => c.Secure && !c.Discard && c.Expires != DateTime.MinValue && !c.Expired
+                && c.Port.Length == 0 && c.Value.Length != 0)
+            .Select(c => new LoginCookie(c.Name, c.Value, c.Expires.ToUniversalTime()))
+            .ToArray();
+        if (renewal != null && renewal.SequenceEqual(persistent)) return;
+        renewal = persistent.Length == 0 ? null : persistent;
+    }
+
+    private void RestoreRenewal(Session data, Func<CookieContainer, HttpClient> factory)
+    {
+        if (data.Renewal == null) return;
+        var account = new CookieContainer();
+        foreach (var entry in data.Renewal)
+        {
+            if (entry == null || entry.Expiry <= DateTime.UtcNow || string.IsNullOrEmpty(entry.Name) ||
+                string.IsNullOrEmpty(entry.Value)) continue;
+            account.Add(AccountLogin, new Cookie(entry.Name, entry.Value, AccountLogin.AbsolutePath)
+            {
+                Secure = true, HttpOnly = true, Expires = entry.Expiry
+            });
+        }
+        if (account.Count == 0) return;
+        accountJar = account;
+        accountClient = factory(account);
+        renewalFactory = factory;
+        CaptureRenewal();
+    }
+
     private readonly object sessionLock = new();
     private string? sessionHome;
     private Session? saved;
@@ -44,7 +91,9 @@ public sealed partial class XiaomiDrive
             if (sessionHome != home) saved = null;
             diagnosticHome = sessionHome = home;
             ConfirmedParent = parent;
+            bool first = saved == null;
             PersistSession(home);
+            if (first) RecordLoginEvent(renewal == null ? "login cloud-only" : "login persistent-session");
         }
     }
 
@@ -55,6 +104,8 @@ public sealed partial class XiaomiDrive
             Forget(home);
             diagnosticHome = sessionHome = null;
             saved = null;
+            renewal = null;
+            accountJar = null;
         }
     }
 
@@ -77,7 +128,7 @@ public sealed partial class XiaomiDrive
         if (token == null || token.Expired || string.IsNullOrEmpty(token.Value) || current?["userId"]?.Value != AccountId)
             throw new CloudLoginRequiredException();
         var next = new Session(AccountId, token.Value,
-            token.Expires == DateTime.MinValue ? DateTime.MaxValue : token.Expires.ToUniversalTime(), ConfirmedParent);
+            token.Expires == DateTime.MinValue ? DateTime.MaxValue : token.Expires.ToUniversalTime(), ConfirmedParent, renewal);
         if (next == saved) return;
         var raw = JsonSerializer.SerializeToUtf8Bytes(next);
         var path = SessionPath(home);
@@ -85,7 +136,9 @@ public sealed partial class XiaomiDrive
         try
         {
             Directory.CreateDirectory(home);
-            File.WriteAllBytes(tmp, ProtectedData.Protect(raw, null, DataProtectionScope.CurrentUser));
+            var encrypted = ProtectedData.Protect(raw, null, DataProtectionScope.CurrentUser);
+            if (encrypted.Length > 65536) throw new IOException("登录记录过大，无法保存。");
+            File.WriteAllBytes(tmp, encrypted);
             File.Move(tmp, path, true);
             saved = next;
         }
@@ -111,26 +164,40 @@ public sealed partial class XiaomiDrive
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException)
         { Forget(home); return null; }
-        if (data == null || data.Expiry <= DateTime.UtcNow ||
-            string.IsNullOrEmpty(data.User) || string.IsNullOrEmpty(data.Token))
+        if (data == null || string.IsNullOrEmpty(data.User) || string.IsNullOrEmpty(data.Token))
         { Forget(home); return null; }
 
         var jar = new CookieContainer();
         jar.Add(Origin, new Cookie("userId", data.User, "/") { Secure = true });
         var token = new Cookie("serviceToken", data.Token, "/") { Secure = true, HttpOnly = true };
         if (data.Expiry != DateTime.MaxValue) token.Expires = data.Expiry;
-        jar.Add(Origin, token);
+        if (!token.Expired) jar.Add(Origin, token);
         var drive = new XiaomiDrive(factory(jar), jar, data.User) { ConfirmedParent = data.Parent, diagnosticHome = home };
         if (delay != null) drive.VerificationDelay = delay;
         try
         {
-            await drive.CheckEncryptionAsync(ct).ConfigureAwait(false);
-            _ = Records(await drive.ChildrenAsync("0", 1, 1, ct).ConfigureAwait(false));
-            if (jar.GetCookies(Origin)["userId"]?.Value != data.User)
+            drive.restored = true;
+            drive.RestoreRenewal(data, factory);
+            if (data.Expiry <= DateTime.UtcNow)
+            {
+                drive.RecordLoginEvent("restore cloud-expired");
+                if (drive.accountClient == null) throw new CloudLoginRequiredException();
+                var refreshed = await drive.TryRenewAsync(EncryptionPath, ct).ConfigureAwait(false);
+                if (!refreshed.HasValue) throw new CloudLoginRequiredException();
+            }
+            else
+            {
+                await drive.CheckEncryptionAsync(ct).ConfigureAwait(false);
+                _ = Records(await drive.ChildrenAsync("0", 1, 1, ct).ConfigureAwait(false));
+            }
+            ct.ThrowIfCancellationRequested();
+            if (drive.cookies?.GetCookies(Origin)["userId"]?.Value != data.User)
                 throw new CloudLoginRequiredException();
-            drive.saved = data;
+            drive.saved = data.Renewal != null && drive.renewal != null && data.Renewal.SequenceEqual(drive.renewal)
+                ? data with { Renewal = drive.renewal } : data;
             drive.sessionHome = home;
             drive.SaveChanges();
+            drive.RecordLoginEvent(drive.HasSavedRenewal ? "restore persistent-session" : "restore cloud-only");
             return drive;
         }
         catch (CloudLoginRequiredException)

@@ -178,7 +178,13 @@ public partial class MainWindow : Window
 
     private void SaveSession(XiaomiDrive account, string? parent)
     {
-        try { account.SaveLogin(PreviousHome, parent); }
+        try
+        {
+            account.SaveLogin(PreviousHome, parent);
+            Footnote.Text = account.HasSavedRenewal
+                ? "已加密保存登录 · 重启后可尝试自动续期"
+                : "已保存云盘登录 · 授权失效后可能需要扫码";
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         { Footnote.Text = "无法保存登录状态，下次启动需重新扫码。"; }
     }
