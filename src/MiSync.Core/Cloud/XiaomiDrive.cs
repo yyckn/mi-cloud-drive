@@ -217,8 +217,13 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
                         throw new HttpRequestException("暂时无法验证云盘授权。");
                     if (seconds == 5 && accountClient != null)
                     {
-                        var renewed = await TryRenewAsync(probe, ct).ConfigureAwait(false);
-                        if (renewed.HasValue) return renewed.Value;
+                        if (!needsConfirmation)
+                        {
+                            var renewed = await TryRenewAsync(probe, ct).ConfigureAwait(false);
+                            if (renewed.HasValue) return renewed.Value;
+                        }
+                        if (needsConfirmation)
+                            throw new CloudLoginRequiredException("云盘授权已失效，小米账号需要重新登录，请扫码确认。");
                     }
                     if (seconds == 60)
                     {

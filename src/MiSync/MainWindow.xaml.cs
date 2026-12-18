@@ -181,9 +181,7 @@ public partial class MainWindow : Window
         try
         {
             account.SaveLogin(PreviousHome, parent);
-            Footnote.Text = account.HasSavedRenewal
-                ? "已加密保存登录 · 重启后可尝试自动续期"
-                : "已保存云盘登录 · 授权失效后可能需要扫码";
+            Footnote.Text = account.LoginSummary;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         { Footnote.Text = "无法保存登录状态，下次启动需重新扫码。"; }
@@ -311,6 +309,8 @@ public partial class MainWindow : Window
             var completed = new Progress<SyncResult>(r =>
             {
                 if (!Current()) return;
+                if (account is XiaomiDrive loggedIn && !Footnote.Text.StartsWith("无法保存", StringComparison.Ordinal))
+                    Footnote.Text = loggedIn.LoginSummary;
                 uploaded += r.ToCloud;
                 recycled += r.Recycled;
                 if (r.FullScan) itemCount = r.Scanned;

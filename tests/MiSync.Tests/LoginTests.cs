@@ -25,6 +25,7 @@ internal static class LoginTests
 
     public static async Task RunAsync()
     {
+        await FirstSyncRenewalAsync();
         await PersistentRenewalAsync();
         await RenewalAsync();
         using var mock = new Server();
@@ -164,6 +165,53 @@ internal static class LoginTests
 
     private static readonly Uri LoginEndpoint = new("https://account.xiaomi.com/pass/serviceLogin");
 
+    private static async Task FirstSyncRenewalAsync()
+    {
+        string home = Directory.CreateTempSubdirectory("MiSync-FirstSync-").FullName;
+        try
+        {
+            foreach (var mode in new[] { Scenario.EarlyGrant, Scenario.LoginForm, Scenario.OtherError, Scenario.VerifyPhone })
+            {
+                using var server = new Server();
+                server.AddLoginState();
+                using var drive = await server.LoginAsync();
+                drive.SaveLogin(home, home);
+                Require(drive.LoginSummary.Contains("尚未验证"), "Persistent cookie reported as successful renewal");
+                server.Mode = mode;
+                drive.VerificationDelay = (_, _) => Task.CompletedTask;
+                Require((await drive.ListAsync("docs", default)).Count == 2 && server.Renewals == 1,
+                    "First check lost a still-valid grant");
+                Require((await drive.ListAsync("docs", default)).Count == 2 && server.Renewals == 1,
+                    "Unexpected repeated account requests");
+                string log = File.ReadAllText(Path.Combine(home, "login-events.log"));
+                string result = mode switch
+                {
+                    Scenario.EarlyGrant => "renew verified",
+                    Scenario.LoginForm => "account API 70016 login-form",
+                    Scenario.OtherError => "account API 12345 not-approved",
+                    _ => "confirmation-required"
+                };
+                Require(log.Contains(result) && !log.Contains("fixture") &&
+                    drive.LoginSummary.Contains("已自动续期") == (mode == Scenario.EarlyGrant),
+                    "Incorrect renewal classification " + mode);
+                if (mode is Scenario.VerifyPhone or Scenario.LoginForm)
+                {
+                    server.Mode = Scenario.Expired;
+                    await ExpectAsync<CloudLoginRequiredException>(() => drive.ListAsync("docs", default));
+                    Require(server.Renewals == 1, "Retried after request for user confirmation");
+                }
+                drive.SignOut(home);
+            }
+            Console.WriteLine("PASS first-sync renewal, account errors, confirmation and continued access with valid grant");
+        }
+        finally
+        {
+            XiaomiDrive.Forget(home);
+            File.Delete(Path.Combine(home, "login-events.log"));
+            Directory.Delete(home);
+        }
+    }
+
     private static async Task PersistentRenewalAsync()
     {
         string home = Directory.CreateTempSubdirectory("MiSync-Persist-").FullName;
@@ -299,6 +347,7 @@ internal static class LoginTests
 
     private enum Scenario
     {
+        EarlyGrant, LoginForm, OtherError, VerifyPhone,
         Offline, Renew, WrongGrant, WrongCallback, Challenge, UnknownLocation, EncryptedGrant, BadRoot,
         Normal, DeniedWrite, Forbidden, Redirect, JsonDenied, Once, Uncertain, Duplicate, WrongParent, EmptyPage, Expired, Unconfirmed, DifferentAccount, Encrypted, NotApproved, BadPicture
     }
@@ -367,6 +416,13 @@ internal static class LoginTests
             }
             Require(request.Method == HttpMethod.Get, "Unexpected mutation.");
             Uri uri = request.RequestUri!;
+            if (uri.AbsolutePath == LoginEndpoint.AbsolutePath)
+            {
+                if (Mode == Scenario.EarlyGrant) return Task.FromResult(Json(new { code = 0, userId = Account, location = Callback }));
+                if (Mode == Scenario.LoginForm) return Task.FromResult(Json(new { code = 70016, callback = Callback }));
+                if (Mode == Scenario.OtherError) return Task.FromResult(Json(new { code = 12345, description = "fixture" }));
+                if (Mode == Scenario.VerifyPhone) return Task.FromResult(Json(new { code = 0, notificationUrl = "https://account.xiaomi.com/fixture" }));
+            }
             if (Mode == Scenario.Offline) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             if (uri.AbsolutePath == LoginEndpoint.AbsolutePath && Mode == Scenario.Renew &&
                 jar.GetCookies(LoginEndpoint)["fixture"] != null)

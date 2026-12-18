@@ -7,7 +7,7 @@ namespace MiSync.Core.Cloud;
 public sealed partial class XiaomiDrive
 {
     private sealed record Session(string User, string Token, DateTime Expiry, string? Parent,
-        LoginCookie[]? Renewal = null);
+        LoginCookie[]? Renewal = null, DateTime? NextCheck = null);
     private sealed record LoginCookie(string Name, string Value, DateTime Expiry);
 
     // Only the dedicated HTTPS login endpoint can receive the restored session.
@@ -92,8 +92,15 @@ public sealed partial class XiaomiDrive
             diagnosticHome = sessionHome = home;
             ConfirmedParent = parent;
             bool first = saved == null;
+            if (first && !restored)
+                ScheduleCheck(renewal == null ? DateTime.UtcNow.AddMinutes(10) : DateTime.UtcNow);
             PersistSession(home);
-            if (first) RecordLoginEvent(renewal == null ? "login cloud-only" : "login persistent-session");
+            if (first)
+            {
+                RecordLoginEvent(renewal == null ? "login cloud-only" : "login persistent-session");
+                RecordLoginEvent(saved!.Expiry == DateTime.MaxValue ? "cloud lifetime unspecified" :
+                    saved.Expiry <= DateTime.UtcNow.AddMinutes(15) ? "cloud lifetime short" : "cloud lifetime over-15m");
+            }
         }
     }
 
@@ -128,7 +135,7 @@ public sealed partial class XiaomiDrive
         if (token == null || token.Expired || string.IsNullOrEmpty(token.Value) || current?["userId"]?.Value != AccountId)
             throw new CloudLoginRequiredException();
         var next = new Session(AccountId, token.Value,
-            token.Expires == DateTime.MinValue ? DateTime.MaxValue : token.Expires.ToUniversalTime(), ConfirmedParent, renewal);
+            token.Expires == DateTime.MinValue ? DateTime.MaxValue : token.Expires.ToUniversalTime(), ConfirmedParent, renewal, ScheduledCheck);
         if (next == saved) return;
         var raw = JsonSerializer.SerializeToUtf8Bytes(next);
         var path = SessionPath(home);
@@ -177,6 +184,7 @@ public sealed partial class XiaomiDrive
         try
         {
             drive.restored = true;
+            drive.ScheduleCheck(data.NextCheck ?? DateTime.UtcNow.AddMinutes(10));
             drive.RestoreRenewal(data, factory);
             if (data.Expiry <= DateTime.UtcNow)
             {

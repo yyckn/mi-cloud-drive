@@ -10,21 +10,41 @@ public sealed partial class XiaomiDrive
     private Func<CookieContainer, HttpClient>? renewalFactory;
 
     private long nextRenewalCheck;
+    private long scheduledUtc;
+    private volatile bool needsConfirmation;
+    private volatile string? renewalResult;
 
-    // Sync polls also cover resume from sleep. If the server supplied an expiry,
-    // renew before sending an operation, with a cooldown for short-lived grants.
+    public string LoginSummary => renewalResult ?? (HasSavedRenewal
+        ? "登录已保存 · 尚未验证自动续期"
+        : "云盘登录已保存 · 授权失效后可能需要扫码");
+
+    private void ScheduleCheck(DateTime when) => Interlocked.Exchange(ref scheduledUtc, when.Ticks);
+    private DateTime ScheduledCheck => new(Interlocked.Read(ref scheduledUtc), DateTimeKind.Utc);
+
+    private void Refused(string reason, bool confirmation = false)
+    {
+        RecordLoginEvent("renew " + reason);
+        needsConfirmation = confirmation;
+        renewalResult = confirmation ? "小米要求重新验证 · 当前授权失效后需扫码" : "未获得新授权 · 当前登录仍可使用";
+        ScheduleCheck(DateTime.MaxValue);
+    }
+
+    // A cookie's expiry does not bound server-side validity. Test the live grant
+    // once on first sync and schedule subsequent checks only after acceptance.
     private async Task RenewIfDueAsync(CancellationToken ct)
     {
-        if (accountClient == null || Environment.TickCount64 < Interlocked.Read(ref nextRenewalCheck)) return;
+        if (accountClient == null || needsConfirmation || Environment.TickCount64 < Interlocked.Read(ref nextRenewalCheck)) return;
         var token = cookies?.GetCookies(Origin)["serviceToken"];
-        if (token == null || token.Expires == DateTime.MinValue ||
-            token.Expires.ToUniversalTime() > DateTime.UtcNow.AddMinutes(5)) return;
+        if (token == null) return;
+        bool beforeExpiry = token.Expires != DateTime.MinValue &&
+            token.Expires.ToUniversalTime() <= DateTime.UtcNow.AddMinutes(5);
+        if (!beforeExpiry && (ConfirmedParent == null || ScheduledCheck > DateTime.UtcNow)) return;
 
         await verification.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (Environment.TickCount64 < Interlocked.Read(ref nextRenewalCheck)) return;
-            RecordLoginEvent("renew before-expiry");
+            RecordLoginEvent(beforeExpiry ? "renew before-expiry" : "renew scheduled");
             try { await TryRenewAsync(EncryptionPath, ct).ConfigureAwait(false); }
             catch (HttpRequestException) when (!ct.IsCancellationRequested)
             {
@@ -70,9 +90,19 @@ public sealed partial class XiaomiDrive
                     return null;
                 }
                 var approval = await ReadJsonAsync(response, token).ConfigureAwait(false);
-                if (Field(approval, "code") != "0" || Field(approval, "notificationUrl") is { Length: > 0 })
+                var code = Field(approval, "code");
+                if (Field(approval, "notificationUrl") is { Length: > 0 } ||
+                    Field(approval, "captchaUrl") is { Length: > 0 } captcha && captcha != "null")
                 {
-                    RecordLoginEvent("renew interaction-required");
+                    Refused("confirmation-required", true);
+                    return null;
+                }
+                if (code != "0")
+                {
+                    var status = int.TryParse(code, out int number) && number is >= -999999 and <= 999999
+                        ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : "unknown";
+                    bool loginForm = Field(approval, "callback") != null && Field(approval, "location") == null;
+                    Refused($"account API {status} " + (loginForm ? "login-form" : "not-approved"), loginForm);
                     return null;
                 }
                 if (Field(approval, "userId") is { } user && user != AccountId)
@@ -82,7 +112,7 @@ public sealed partial class XiaomiDrive
 
             if (!IsCloudCallback(location))
             {
-                RecordLoginEvent("renew no-cloud-grant");
+                Refused("no-cloud-grant");
                 return null;
             }
             stage = "callback";
@@ -110,6 +140,15 @@ public sealed partial class XiaomiDrive
             {
                 token.ThrowIfCancellationRequested();
                 ObjectDisposedException.ThrowIf(disposed, this);
+                var prior = cookies?.GetCookies(Origin)["serviceToken"];
+                var updated = jar.GetCookies(Origin)["serviceToken"];
+                if (updated == null || updated.Expired || string.IsNullOrEmpty(updated.Value))
+                    throw new CloudLoginRequiredException();
+                bool changed = prior == null || prior.Value != updated.Value ||
+                    (prior.Expires != DateTime.MinValue && updated.Expires > prior.Expires);
+                renewalResult = changed ? "已自动续期 · 云盘访问已验证" : "云盘访问正常 · 未确认授权延期";
+                RecordLoginEvent(changed ? "renew verified" : "renew unchanged");
+                ScheduleCheck(DateTime.UtcNow.AddMinutes(10));
                 CaptureRenewal();
                 previous = connection;
                 connection = next;
@@ -117,7 +156,6 @@ public sealed partial class XiaomiDrive
             }
             if (previous.Client != accountClient) previous.Client.Dispose();
             SaveChanges();
-            RecordLoginEvent("renew verified");
             return probe == EncryptionPath ? encryption : root;
         }
         catch (AuthorizationFailure rejected)
