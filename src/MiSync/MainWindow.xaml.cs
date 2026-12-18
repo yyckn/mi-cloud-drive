@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private SyncRunner? runner;
     private Task? active;
     private bool closing;
+    private (string Account, string Parent)? interrupted;
     private IReadOnlyList<SyncIssue> issues = [];
     private int uploaded, recycled;
     private int downloads;
@@ -142,9 +143,14 @@ public partial class MainWindow : Window
                 return;
             }
             ShowSync(signedIn, PreviousHome);
-            SaveSession(signedIn, signedIn.ConfirmedParent);
-            if (previous?.ConfirmedParent is string parent && StringComparer.OrdinalIgnoreCase.Equals(parent, saved)
-                && Directory.Exists(folders!.Root(parent)))
+            var parent = previous?.ConfirmedParent;
+            if (previous == null && interrupted is { } pending && pending.Account == signedIn.AccountId)
+                parent = pending.Parent;
+            interrupted = null;
+            bool resume = parent != null && StringComparer.OrdinalIgnoreCase.Equals(parent, saved)
+                && Directory.Exists(folders!.Root(parent));
+            SaveSession(signedIn, resume ? parent : null);
+            if (resume)
             {
                 confirmed = parent;
                 ShowDashboard();
@@ -365,7 +371,10 @@ public partial class MainWindow : Window
         if (loginError != null && !closing && !control.IsCancellationRequested)
         {
             ResetLogin();
+            if (drive != null) return;
+            if (connected) interrupted = (account.AccountId, parent);
             LoginError(loginError);
+            if (IsVisible) startLogin();
             if (!IsVisible)
                 tray?.ShowBalloonTip(6000, Title, loginError, System.Windows.Forms.ToolTipIcon.Warning);
         }
@@ -419,6 +428,7 @@ public partial class MainWindow : Window
             if (active != null) await active;
             if (closing || drive == null) return;
         }
+        interrupted = null;
         ResetLogin();
         if (drive != null) return;
         RestoreWindow();

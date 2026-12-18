@@ -8,7 +8,7 @@ public sealed partial class XiaomiDrive
     public static async Task<XiaomiDrive> SignInAsync(Action<byte[]> displayQr, CancellationToken ct)
     {
         var jar = new CookieContainer();
-        return await CompleteLoginAsync(CreateClient(jar), jar, displayQr, ct).ConfigureAwait(false);
+        return await CompleteLoginAsync(CreateClient(jar), jar, displayQr, ct, CreateClient).ConfigureAwait(false);
     }
 
     private static HttpClient CreateClient(CookieContainer jar)
@@ -31,8 +31,23 @@ public sealed partial class XiaomiDrive
         return client;
     }
 
+    private static async Task<Uri> LoginEndpointAsync(HttpClient client, CancellationToken token)
+    {
+        // Start at the cloud service: a generic Xiaomi account callback has no
+        // service-issued follow-up, even when the phone approves the QR code.
+        var start = new Uri(Origin, "/api/user/login?followUp=https%3A%2F%2Fi.mi.com%2F&_locale=zh_CN");
+        var entry = await LoginDataAsync(client, start, token).ConfigureAwait(false);
+        if (Field(entry, "code") != "0" || !entry.TryGetProperty("data", out var data))
+            throw new InvalidDataException("无法获取小米云服务登录入口。");
+        var endpoint = AccountAddress(Required(data, "loginUrl"));
+        if (endpoint.AbsolutePath != "/pass/serviceLogin" || endpoint.Fragment.Length != 0)
+            throw new InvalidDataException("小米账号登录入口发生变化。");
+        return new Uri(endpoint.AbsoluteUri + "&_json=true");
+    }
+
     internal static async Task<XiaomiDrive> CompleteLoginAsync(
-        HttpClient client, CookieContainer jar, Action<byte[]> displayQr, CancellationToken ct)
+        HttpClient client, CookieContainer jar, Action<byte[]> displayQr, CancellationToken ct,
+        Func<CookieContainer, HttpClient> renewalFactory)
     {
         const string account = "https://account.xiaomi.com";
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -41,16 +56,8 @@ public sealed partial class XiaomiDrive
         try
         {
             timeout.CancelAfter(TimeSpan.FromSeconds(35));
-            // Start at the cloud service: a generic Xiaomi account callback has no
-            // service-issued follow-up, even when the phone approves the QR code.
-            var start = new Uri(Origin, "/api/user/login?followUp=https%3A%2F%2Fi.mi.com%2F&_locale=zh_CN");
-            var entry = await LoginDataAsync(client, start, token).ConfigureAwait(false);
-            if (Field(entry, "code") != "0" || !entry.TryGetProperty("data", out var data))
-                throw new InvalidDataException("无法获取小米云服务登录入口。");
-            var endpoint = AccountAddress(Required(data, "loginUrl"));
-            if (endpoint.AbsolutePath != "/pass/serviceLogin" || endpoint.Fragment.Length != 0)
-                throw new InvalidDataException("小米账号登录入口发生变化。");
-            var init = await LoginDataAsync(client, new Uri(endpoint.AbsoluteUri + "&_json=true"), token).ConfigureAwait(false);
+            var endpoint = await LoginEndpointAsync(client, token).ConfigureAwait(false);
+            var init = await LoginDataAsync(client, endpoint, token).ConfigureAwait(false);
             var form = new Dictionary<string, string>
             {
                 ["sid"] = "i.mi.com", ["_json"] = "true", ["_locale"] = "zh_CN", ["_qrsize"] = "360"
@@ -121,6 +128,8 @@ public sealed partial class XiaomiDrive
             {
                 throw new CloudLoginRequiredException($"{stage}时遇到问题。{ex.Message}");
             }
+            drive.accountClient = client;
+            drive.renewalFactory = renewalFactory;
             handedOff = true;
             return drive;
         }
@@ -129,10 +138,17 @@ public sealed partial class XiaomiDrive
         finally { if (!handedOff) client.Dispose(); }
     }
 
+    private const string EncryptionPath = "/mic/keybag/v1/getEncInfo?hsid=2&appId=micloud";
+
     private async Task CheckEncryptionAsync(CancellationToken token)
     {
-        var info = await GetAsync("/mic/keybag/v1/getEncInfo", new() { ["hsid"] = "2", ["appId"] = "micloud" }, token)
+        var info = await RequestAsync(EncryptionPath, null, token)
             .ConfigureAwait(false);
+        RequireUnencrypted(info);
+    }
+
+    private static void RequireUnencrypted(JsonElement info)
+    {
         switch (Field(info, "e2eeStatus"))
         {
             case "close": return;

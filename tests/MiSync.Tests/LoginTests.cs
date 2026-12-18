@@ -25,6 +25,7 @@ internal static class LoginTests
 
     public static async Task RunAsync()
     {
+        await RenewalAsync();
         using var mock = new Server();
         using var drive = await mock.LoginAsync();
         Require(drive.AccountId == Account && mock.Pictures == 1 && mock.Probes == 1, "Login did not verify the drive.");
@@ -159,16 +160,72 @@ internal static class LoginTests
         Require(cancelled.Pictures == 1 && cancelled.Probes == 0 && cancelled.Closed, "Cancellation did not stop login.");
     }
 
+    private static async Task RenewalAsync()
+    {
+        string home = Directory.CreateTempSubdirectory("MiSync-Renew-").FullName;
+        try
+        {
+            using var original = new Server();
+            using var drive = await original.LoginAsync();
+            drive.SaveLogin(home, home);
+            drive.VerificationDelay = (_, _) => Task.CompletedTask;
+            original.Mode = Scenario.Renew;
+            await ExpectAsync<HttpRequestException>(() => drive.ListAsync("docs", default));
+            Require(original.Renewals == 1 && original.Pictures == 1 && original.Candidate?.Probes == 1 &&
+                (await drive.ListAsync("docs", default)).Count == 2, "Verified session not adopted after HTTP 401");
+
+            using var restore = new Server();
+            using var restart = await XiaomiDrive.RestoreAsync(home, jar =>
+            {
+                Require(jar.GetCookies(new Uri(Callback))["serviceToken"]?.Value == "renewed-fixture",
+                    "Replaced grant not persisted");
+                return new HttpClient(restore);
+            }, default);
+            Require(restart?.ConfirmedParent == home && restore.Pictures == 0, "Lost folder after renewal");
+            original.Candidate!.Mode = Scenario.Renew;
+            await ExpectAsync<HttpRequestException>(() => drive.ListAsync("docs", default));
+            Require(original.Renewals == 2 && original.Pictures == 1, "Second renewal failed");
+            foreach (var reason in new[] { Scenario.WrongGrant, Scenario.WrongCallback, Scenario.Challenge,
+                         Scenario.UnknownLocation, Scenario.EncryptedGrant, Scenario.BadRoot })
+            {
+                using var denied = new Server();
+                using var client = await denied.LoginAsync();
+                client.VerificationDelay = (_, _) => Task.CompletedTask;
+                denied.Mode = reason;
+                await ExpectAsync<CloudLoginRequiredException>(() => client.ListAsync("docs", default));
+                Require(denied.Renewals == 1 && denied.Candidate?.Closed == true && denied.Pictures == 1,
+                    $"Renewal did not stop on {reason}");
+                if (reason is Scenario.Challenge or Scenario.UnknownLocation or Scenario.WrongGrant)
+                    Require(denied.Candidate!.Callbacks == 0, "Unapproved callback followed");
+                Require(denied.Candidate!.Pages.Count == 0, "Used unverified session");
+            }
+            string events = File.ReadAllText(Path.Combine(home, "login-events.log"));
+            Require(events.Contains("renew verified") && !events.Contains("fixture") && !events.Contains(Account) &&
+                !events.Contains(Callback), "Incomplete or unsafe renewal diagnostics");
+            Console.WriteLine("PASS repeated session renewal, restart, account isolation, consent, encryption and root checks");
+        }
+        finally
+        {
+            XiaomiDrive.Forget(home);
+            File.Delete(Path.Combine(home, "login-events.log"));
+            Directory.Delete(home);
+        }
+    }
+
     private enum Scenario
     {
+        Renew, WrongGrant, WrongCallback, Challenge, UnknownLocation, EncryptedGrant, BadRoot,
         Normal, DeniedWrite, Forbidden, Redirect, JsonDenied, Once, Uncertain, Duplicate, WrongParent, EmptyPage, Expired, Unconfirmed, DifferentAccount, Encrypted, NotApproved, BadPicture
     }
 
     // All requests terminate here. Only synthetic test data is persisted in a temporary folder.
     private sealed class Server : HttpMessageHandler
     {
-        private readonly CookieContainer jar = new();
-        public Scenario Mode;
+        private CookieContainer jar = new();
+        public int Renewals, Callbacks;
+        public Server? Candidate;
+        private bool candidate;
+        public Scenario Mode = Scenario.Normal;
         public int Pictures, Probes, Details, Writes, Rejections;
         public bool UseApiCode;
         public readonly List<int> Pages = [];
@@ -183,7 +240,22 @@ internal static class LoginTests
                 Require(bytes.AsSpan().SequenceEqual(Image), "Wrong QR bytes.");
                 Pictures++;
                 cancel?.Cancel();
-            }, cancel?.Token ?? default);
+            }, cancel?.Token ?? default, fresh =>
+            {
+                Renewals++;
+                Candidate = new Server
+                {
+                    candidate = true, jar = fresh,
+                    Mode = Mode switch
+                    {
+                        Scenario.WrongCallback => Scenario.DifferentAccount,
+                        Scenario.EncryptedGrant => Scenario.Encrypted,
+                        Scenario.BadRoot => Scenario.BadRoot,
+                        _ => Scenario.Normal
+                    }
+                };
+                return new HttpClient(Candidate);
+            });
 
         protected override void Dispose(bool disposing)
         {
@@ -201,6 +273,18 @@ internal static class LoginTests
             }
             Require(request.Method == HttpMethod.Get, "Unexpected mutation.");
             Uri uri = request.RequestUri!;
+            if ((!candidate || Mode == Scenario.Renew) && Mode is Scenario.Renew or Scenario.WrongGrant or
+                Scenario.WrongCallback or Scenario.Challenge or Scenario.UnknownLocation or Scenario.EncryptedGrant or Scenario.BadRoot)
+            {
+                if (uri.AbsolutePath == "/pass/serviceLogin")
+                    return Task.FromResult(Json(new
+                    {
+                        code = 0, userId = Mode == Scenario.WrongGrant ? "different" : Account,
+                        location = Mode == Scenario.UnknownLocation ? "https://example.org/sts" : Callback,
+                        notificationUrl = Mode == Scenario.Challenge ? "https://account.xiaomi.com/verify" : null
+                    }));
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+            }
             if (Rejections > 0)
             {
                 Rejections--;
@@ -240,10 +324,11 @@ internal static class LoginTests
 
         private HttpResponseMessage Confirm(Uri uri)
         {
+            Callbacks++;
             if (Mode != Scenario.Unconfirmed)
             {
                 jar.Add(uri, new Cookie("userId", Mode == Scenario.DifferentAccount ? "different-test" : Account, "/"));
-                jar.Add(uri, new Cookie("serviceToken", "invalid-offline-fixture", "/"));
+                jar.Add(uri, new Cookie("serviceToken", candidate ? "renewed-fixture" : "invalid-offline-fixture", "/"));
             }
             return new(HttpStatusCode.NoContent);
         }
@@ -252,6 +337,7 @@ internal static class LoginTests
         {
             if (parent == "0" && page == "1")
             {
+                if (Mode == Scenario.BadRoot) return Data(new { });
                 Probes++;
                 return Data(new { records = Array.Empty<object>() });
             }

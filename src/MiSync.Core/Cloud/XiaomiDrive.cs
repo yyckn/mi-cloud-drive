@@ -11,20 +11,21 @@ namespace MiSync.Core.Cloud;
 public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
 {
     private static readonly Uri Origin = new("https://i.mi.com/");
-    private readonly HttpClient api;
+    private sealed record Connection(HttpClient Client, CookieContainer? Jar);
+    private volatile Connection connection;
     private readonly HttpClient blockClient;
-    private readonly CookieContainer? cookies;
+    private CookieContainer? cookies => connection.Jar;
     public string AccountId { get; }
 
     internal XiaomiDrive(HttpClient api, HttpClient storage, string accountId)
     {
-        this.api = api;
+        connection = new(api, null);
         blockClient = storage;
         AccountId = accountId;
     }
 
     private XiaomiDrive(HttpClient client, CookieContainer jar, string accountId)
-        : this(client, BlockClient, accountId) => cookies = jar;
+        : this(client, BlockClient, accountId) => connection = new(client, jar);
 
     public void Dispose()
     {
@@ -34,7 +35,8 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
             sessionHome = null;
             saved = null;
         }
-        api.Dispose();
+        connection.Client.Dispose();
+        if (accountClient != connection.Client) accountClient?.Dispose();
     }
 
     private static string? Field(JsonElement element, string key) =>
@@ -149,18 +151,18 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
 
     private async Task<JsonElement> RequestAsync(string path, Dictionary<string, string>? body, CancellationToken ct, bool allowEmpty = false)
     {
+        var active = connection;
         try
         {
-            var data = await SendAsync(path, body, ct, allowEmpty).ConfigureAwait(false);
+            var data = await SendAsync(active, path, body, ct, allowEmpty).ConfigureAwait(false);
             SaveChanges();
             return data;
         }
         catch (AuthorizationFailure first)
         {
             if (cookies == null) throw new CloudLoginRequiredException();
-            bool encryption = path.StartsWith("/mic/keybag/", StringComparison.Ordinal);
-            string probe = encryption ? path : ChildrenPath("0", 1, 1);
-            var result = await VerifyAccessAsync(first, probe, ct).ConfigureAwait(false);
+            string probe = path == EncryptionPath ? path : ChildrenPath("0", 1, 1);
+            var result = await VerifyAccessAsync(active, first, probe, ct).ConfigureAwait(false);
             if (body == null && path == probe) return result;
             // The sync runner reconciles the next pass. Never replay a mutation here.
             throw new HttpRequestException("登录验证已恢复，正在重新核对云盘。");
@@ -177,13 +179,15 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
     internal Func<TimeSpan, CancellationToken, Task> VerificationDelay { get; set; } = Task.Delay;
     public event Action<string>? VerificationStatus;
 
-    private async Task<JsonElement> VerifyAccessAsync(AuthorizationFailure first, string probe, CancellationToken ct)
+    private async Task<JsonElement> VerifyAccessAsync(Connection active, AuthorizationFailure first, string probe, CancellationToken ct)
     {
         await verification.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            string kind = probe.StartsWith("/mic/keybag/", StringComparison.Ordinal) ? "encryption" : "root";
-            RecordLoginEvent($"first {first.Code} check={kind}");
+            if (active != connection) throw new HttpRequestException("登录已更新，请重新核对云盘。");
+            string kind = probe == EncryptionPath ? "encryption" : "root";
+            string source = accountClient == null ? "saved" : "qr";
+            RecordLoginEvent($"first {first.Code} check={kind} session={source}");
             foreach (int seconds in new[] { 0, 5, 20, 60 })
             {
                 if (seconds > 0)
@@ -193,7 +197,7 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
                 }
                 try
                 {
-                    var data = await SendAsync(probe, null, ct, false).ConfigureAwait(false);
+                    var data = await SendAsync(active, probe, null, ct, false).ConfigureAwait(false);
                     if (kind == "root") _ = Records(data);
                     SaveChanges();
                     RecordLoginEvent($"check={kind} recovered");
@@ -204,6 +208,11 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
                     RecordLoginEvent($"check={kind} delay={seconds} {rejected.Code}");
                     if (!first.Expired || !rejected.Expired)
                         throw new HttpRequestException("暂时无法验证云盘授权。");
+                    if (seconds == 5 && accountClient != null)
+                    {
+                        var renewed = await TryRenewAsync(probe, ct).ConfigureAwait(false);
+                        if (renewed.HasValue) return renewed.Value;
+                    }
                     if (seconds == 60)
                     {
                         ct.ThrowIfCancellationRequested();
@@ -216,11 +225,18 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
         finally { verification.Release(); }
     }
 
-    private async Task<JsonElement> SendAsync(string path, Dictionary<string, string>? body, CancellationToken ct, bool allowEmpty)
+    private async Task<JsonElement> SendAsync(Connection active, string path, Dictionary<string, string>? body, CancellationToken ct, bool allowEmpty)
     {
         ct.ThrowIfCancellationRequested();
-        if (cookies != null && string.IsNullOrEmpty(cookies.GetCookies(Origin)["serviceToken"]?.Value))
-            throw new CloudLoginRequiredException("本机登录授权已到期，请重新扫码。");
+        var cookies = active.Jar;
+        if (cookies != null)
+        {
+            var current = cookies.GetCookies(Origin);
+            if (current["userId"]?.Value is { } user && user != AccountId)
+                throw new CloudLoginRequiredException("账号信息已变化，请重新扫码。");
+            if (string.IsNullOrEmpty(current["serviceToken"]?.Value))
+                throw new AuthorizationFailure("local expired", true);
+        }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, new Uri(Origin, path));
@@ -237,12 +253,12 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
 
         try
         {
-            using var response = await api.SendAsync(request, timeout.Token).ConfigureAwait(false);
-            if (cookies != null && cookies.GetCookies(Origin)["userId"]?.Value != AccountId)
-                throw new CloudLoginRequiredException("账号信息已变化，请重新扫码。");
+            using var response = await active.Client.SendAsync(request, timeout.Token).ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ||
                 (int)response.StatusCode is >= 300 and < 400)
                 throw new AuthorizationFailure($"HTTP {(int)response.StatusCode}", response.StatusCode == HttpStatusCode.Unauthorized);
+            if (cookies != null && cookies.GetCookies(Origin)["userId"]?.Value != AccountId)
+                throw new CloudLoginRequiredException("账号信息已变化，请重新扫码。");
             if (!response.IsSuccessStatusCode)
                 throw new StatusError($"小米云盘暂时不可用（HTTP {(int)response.StatusCode}）。", response.StatusCode);
             var json = await ReadJsonAsync(response, timeout.Token).ConfigureAwait(false);

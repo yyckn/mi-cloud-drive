@@ -87,6 +87,8 @@ public partial class MainWindow
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         if (!IsVisible) Show();
         Activate();
+        if (interrupted != null && drive == null && login == null && Qr.Source == null)
+            startLogin();
     }
 
     private void OnClosing(object? sender, CancelEventArgs e)
