@@ -170,7 +170,8 @@ internal static class LoginTests
         string home = Directory.CreateTempSubdirectory("MiSync-FirstSync-").FullName;
         try
         {
-            foreach (var mode in new[] { Scenario.EarlyGrant, Scenario.LoginForm, Scenario.OtherError, Scenario.VerifyPhone })
+            foreach (var mode in new[] { Scenario.EarlyGrant, Scenario.LoginForm, Scenario.RejectedGrant,
+                         Scenario.OtherError, Scenario.VerifyPhone })
             {
                 using var server = new Server();
                 server.AddLoginState();
@@ -188,13 +189,14 @@ internal static class LoginTests
                 {
                     Scenario.EarlyGrant => "renew verified",
                     Scenario.LoginForm => "account API 70016 login-form",
+                    Scenario.RejectedGrant => "account API 70016 not-approved",
                     Scenario.OtherError => "account API 12345 not-approved",
                     _ => "confirmation-required"
                 };
                 Require(log.Contains(result) && !log.Contains("fixture") &&
                     drive.LoginSummary.Contains("已自动续期") == (mode == Scenario.EarlyGrant),
                     "Incorrect renewal classification " + mode);
-                if (mode is Scenario.VerifyPhone or Scenario.LoginForm)
+                if (mode is Scenario.VerifyPhone or Scenario.LoginForm or Scenario.RejectedGrant)
                 {
                     server.Mode = Scenario.Expired;
                     await ExpectAsync<CloudLoginRequiredException>(() => drive.ListAsync("docs", default));
@@ -235,7 +237,9 @@ internal static class LoginTests
                 var accountCookies = jar.GetCookies(LoginEndpoint);
                 if (accountCookies.Count > 0)
                 {
-                    Require(accountCookies.Count == 1 && accountCookies["fixture"]?.Value == expected &&
+                    Require(accountCookies.Count == 2 && accountCookies["fixture"]?.Value == expected &&
+                        accountCookies["userId"] is { Secure: true, HttpOnly: true, Value: Account } &&
+                        jar.GetCookies(new Uri("http://account.xiaomi.com/pass/serviceLogin")).Count == 0 &&
                         jar.GetCookies(new Uri(Callback)).Count == 0 &&
                         jar.GetCookies(new Uri("https://account.xiaomi.com/other")).Count == 0,
                         "Renewal persistence was not scoped to the login endpoint");
@@ -347,7 +351,7 @@ internal static class LoginTests
 
     private enum Scenario
     {
-        EarlyGrant, LoginForm, OtherError, VerifyPhone,
+        EarlyGrant, LoginForm, RejectedGrant, OtherError, VerifyPhone,
         Offline, Renew, WrongGrant, WrongCallback, Challenge, UnknownLocation, EncryptedGrant, BadRoot,
         Normal, DeniedWrite, Forbidden, Redirect, JsonDenied, Once, Uncertain, Duplicate, WrongParent, EmptyPage, Expired, Unconfirmed, DifferentAccount, Encrypted, NotApproved, BadPicture
     }
@@ -372,6 +376,7 @@ internal static class LoginTests
             jar.Add(LoginEndpoint, new Cookie("transient", "session-only", "/") { Secure = true });
             jar.Add(LoginEndpoint, new Cookie("discard", "discard", "/") { Secure = true, Expires = expiry, Discard = true });
             jar.Add(LoginEndpoint, new Cookie("insecure", "insecure", "/") { Expires = expiry });
+            jar.Add(LoginEndpoint, new Cookie("userId", Account, "/") { Expires = expiry });
         }
 
         public void UpdateSession(DateTime until) =>
@@ -420,6 +425,7 @@ internal static class LoginTests
             {
                 if (Mode == Scenario.EarlyGrant) return Task.FromResult(Json(new { code = 0, userId = Account, location = Callback }));
                 if (Mode == Scenario.LoginForm) return Task.FromResult(Json(new { code = 70016, callback = Callback }));
+                if (Mode == Scenario.RejectedGrant) return Task.FromResult(Json(new { code = 70016 }));
                 if (Mode == Scenario.OtherError) return Task.FromResult(Json(new { code = 12345, description = "fixture" }));
                 if (Mode == Scenario.VerifyPhone) return Task.FromResult(Json(new { code = 0, notificationUrl = "https://account.xiaomi.com/fixture" }));
             }

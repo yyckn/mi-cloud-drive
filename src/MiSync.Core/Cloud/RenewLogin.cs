@@ -102,7 +102,11 @@ public sealed partial class XiaomiDrive
                     var status = int.TryParse(code, out int number) && number is >= -999999 and <= 999999
                         ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : "unknown";
                     bool loginForm = Field(approval, "callback") != null && Field(approval, "location") == null;
-                    Refused($"account API {status} " + (loginForm ? "login-form" : "not-approved"), loginForm);
+                    // The account service can reject a restored session without
+                    // returning a login form. Don't request the same grant again
+                    // when the subsequent read-only cloud probe also returns 401.
+                    Refused($"account API {status} " + (loginForm ? "login-form" : "not-approved"),
+                        loginForm || code == "70016");
                     return null;
                 }
                 if (Field(approval, "userId") is { } user && user != AccountId)

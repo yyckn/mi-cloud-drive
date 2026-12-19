@@ -26,7 +26,10 @@ public sealed partial class XiaomiDrive
     {
         if (accountJar == null) return;
         var persistent = accountJar.GetCookies(AccountLogin).Cast<Cookie>()
-            .Where(c => c.Secure && !c.Discard && c.Expires != DateTime.MinValue && !c.Expired
+            // Secure restricts transport. The account identifier itself may lack
+            // that flag. Retain it only if issued persistently for the verified user.
+            .Where(c => (c.Secure || (c.Name == "userId" && c.Value == AccountId)) &&
+                !c.Discard && c.Expires != DateTime.MinValue && !c.Expired
                 && c.Port.Length == 0 && c.Value.Length != 0)
             .Select(c => new LoginCookie(c.Name, c.Value, c.Expires.ToUniversalTime()))
             .ToArray();
@@ -42,6 +45,8 @@ public sealed partial class XiaomiDrive
         {
             if (entry == null || entry.Expiry <= DateTime.UtcNow || string.IsNullOrEmpty(entry.Name) ||
                 string.IsNullOrEmpty(entry.Value)) continue;
+            if (entry.Name == "userId" && entry.Value != AccountId)
+                throw new CloudLoginRequiredException("登录记录账号不一致，请重新扫码。");
             account.Add(AccountLogin, new Cookie(entry.Name, entry.Value, AccountLogin.AbsolutePath)
             {
                 Secure = true, HttpOnly = true, Expires = entry.Expiry
