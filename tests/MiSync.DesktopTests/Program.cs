@@ -92,12 +92,20 @@ internal sealed class DesktopTests : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         int logins = 0, opens = 0;
-        var window = new MiSync.MainWindow(() => logins++, () => opens++)
+        var fixture = Path.Combine(Path.GetTempPath(), "MiSync-Startup-" + Guid.NewGuid());
+        Directory.CreateDirectory(fixture);
+        var template = Path.Combine(fixture, "template.lnk");
+        File.WriteAllText(template, "test");
+        var startup = new StartupShortcut(template, Path.Combine(fixture, "startup"), fixture);
+        var window = new MiSync.MainWindow(() => logins++, () => opens++, startup)
         {
             WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -12000, Top = -12000, ShowActivated = false, ShowInTaskbar = false
         };
         MainWindow = window;
+        window.StartInTray();
+        Check(!window.IsVisible && startup.Enabled && window.AutoStart.IsChecked == true && logins == 1,
+            "Background launch stays hidden and enables startup by default");
         window.Show();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 #if NETFRAMEWORK
@@ -159,6 +167,18 @@ internal sealed class DesktopTests : Application
         Check(window.OpenDrive.IsEnabled && window.CurrentFolder.Text == home, "Cancel retains the current connection");
         Check(Equals(window.CurrentFolder.ToolTip, home) && window.FindName("Account") == null &&
             !window.LoginNotice.IsVisible && !window.SaveWarning.IsVisible, "Dashboard hides internal path, account and login notice");
+        window.UpdateLayout();
+        Check(window.FolderCard.ActualHeight < 95 && window.SyncCard.ActualHeight < 95 &&
+            window.StartupCard.IsVisible && window.DeleteNotice.TranslatePoint(new Point(), window.SyncPage).Y +
+            window.DeleteNotice.ActualHeight <= window.SyncPage.ActualHeight, "Compact cards and startup fit fixed window");
+        void ToggleStartup() => typeof(System.Windows.Controls.Primitives.ToggleButton)
+            .GetMethod("OnClick", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window.AutoStart, null);
+        ToggleStartup();
+        startup.Initialize();
+        Check(!startup.Enabled && window.AutoStart.IsChecked == false, "Startup stays off on next launch");
+        window.AutoStart.IsChecked = true;
+        Check(startup.Enabled && window.AutoStart.IsChecked == true, "Startup can be enabled again via toggle state");
+        Directory.Delete(fixture, true);
         ClickButton(window, "ChangeFolder");
         string bad = Path.Combine(home, "broken");
         var account = Directory.CreateDirectory(Path.GetDirectoryName(location.Root(bad))!);

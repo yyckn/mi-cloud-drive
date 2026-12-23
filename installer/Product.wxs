@@ -15,6 +15,7 @@
     <?endif?>
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="App.ico" SourceFile="src\MiSync\Assets\MiSync.ico" />
+    <StandardDirectory Id="StartupFolder" />
     <Property Id="ARPPRODUCTICON" Value="App.ico" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="Programs" Name="Programs">
@@ -24,6 +25,9 @@
             <RegistryValue Root="HKCU" Key="Software\yyckn\MiCloudDrive" Name="InstallPath" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
             <Shortcut Id="Start" Directory="ProgramMenuFolder" Name="小米云盘PC" Target="[#Exe]" WorkingDirectory="INSTALLDIR" Icon="App.ico" />
             <Shortcut Id="Desktop" Directory="DesktopFolder" Name="小米云盘PC" Target="[#Exe]" WorkingDirectory="INSTALLDIR" Icon="App.ico" />
+            <Shortcut Id="LoginTemplate" Directory="INSTALLDIR" Name="MiCloudDrive-Startup" Target="[#Exe]" Arguments="--startup" WorkingDirectory="INSTALLDIR" Icon="App.ico" />
+            <RemoveFile Id="ClearStartup" Directory="StartupFolder" Name="小米云盘PC.lnk" On="uninstall" />
+            <RemoveFile Id="ClearStartupPreference" Directory="DataDir" Name="startup.initialized" On="uninstall" />
             <RemoveFolder Id="RemoveApp" On="uninstall" />
             <RemoveFile Id="ClearLogin" Directory="DataDir" Name="login.bin" On="uninstall" />
           </Component>

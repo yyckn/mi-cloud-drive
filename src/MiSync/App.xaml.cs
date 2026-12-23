@@ -27,9 +27,17 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        bool background = Array.IndexOf(e.Args, "--startup") >= 0;
         owner = new Mutex(true, @"Local\" + name, out var first);
         if (!first)
         {
+            if (background)
+            {
+                owner.Dispose();
+                owner = null;
+                Shutdown();
+                return;
+            }
             try
             {
                 using var client = new NamedPipeClientStream(".", name, PipeDirection.Out,
@@ -47,6 +55,10 @@ public partial class App : Application
             return;
         }
         base.OnStartup(e);
+        var window = new MiSync.MainWindow();
+        MainWindow = window;
+        if (background) window.StartInTray();
+        else window.Show();
         _ = ListenAsync(stop.Token);
     }
 

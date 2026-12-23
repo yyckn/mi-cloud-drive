@@ -36,11 +36,13 @@ public partial class MainWindow : Window
 
     private readonly Action startLogin;
     private readonly Action openCloudFolder;
+    private readonly StartupShortcut? startup;
 
-    public MainWindow() : this(null, null) { }
+    public MainWindow() : this(null, null, StartupShortcut.CurrentUser()) { }
 
-    internal MainWindow(Action? startLogin, Action? openCloudFolder)
+    internal MainWindow(Action? startLogin, Action? openCloudFolder, StartupShortcut? startup = null)
     {
+        this.startup = startup;
         this.startLogin = startLogin ?? BeginLogin;
         this.openCloudFolder = openCloudFolder ?? OpenCloudFolder;
         InitializeComponent();
@@ -51,11 +53,40 @@ public partial class MainWindow : Window
         AppVersion.Text = "v" + typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
     }
 
-    private void OnLoaded(object sender, RoutedEventArgs e)
+    private void OnLoaded(object sender, RoutedEventArgs e) => StartInTray();
+
+    internal void StartInTray()
     {
         if (tray != null || closing) return;
         CreateTray();
+        UpdateStartup(null);
         startLogin();
+    }
+
+    private bool updatingStartup;
+
+    private void StartupChanged(object sender, RoutedEventArgs e)
+    {
+        if (!updatingStartup) UpdateStartup(AutoStart.IsChecked == true);
+    }
+
+    private void UpdateStartup(bool? enabled)
+    {
+        if (startup == null) return;
+        try
+        {
+            if (enabled.HasValue) startup.SetEnabled(enabled.Value);
+            else startup.Initialize();
+            AutoStart.ToolTip = null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            AutoStart.ToolTip = "无法设置开机自启，请检查启动文件夹权限或重新安装。";
+            if (enabled.HasValue) MessageBox.Show(this, AutoStart.ToolTip.ToString(), "开机自启");
+        }
+        updatingStartup = true;
+        try { AutoStart.IsChecked = startup.Enabled; }
+        finally { updatingStartup = false; }
     }
 
     private void SetStatus(string text, string brushKey = "TextFillColorTertiaryBrush")

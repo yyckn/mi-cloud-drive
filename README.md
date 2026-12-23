@@ -27,7 +27,9 @@
 | `net48-x64.msi` | Windows 自带的 .NET Framework 4.8 或 4.8.1 | ModernWpf 和自定义主题 |
 | `net10-x64.msi` | [.NET 10 Windows Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) | WPF 内置 Fluent 主题 |
 
-两个版本共用安装目录 `%LOCALAPPDATA%\Programs\MiCloudDrive`、登录状态和同步设置。切换时先在托盘中选择「永久退出」，再运行另一份 MSI。安装新版会替换原版。安装程序创建桌面和开始菜单快捷方式，默认不开机自启。
+两个版本共用安装目录 `%LOCALAPPDATA%\Programs\MiCloudDrive`、登录状态和同步设置。切换时先在托盘中选择「永久退出」，再运行另一份 MSI。安装新版会替换原版。安装程序创建桌面和开始菜单快捷方式。
+
+安装版首次运行时默认开启「开机自启」。登录 Windows 后应用会在托盘运行，自动尝试恢复云盘。可在同步状态下方关闭，设置只影响当前 Windows 用户。卸载时会移除启动快捷方式。
 
 ### 长期登录
 
