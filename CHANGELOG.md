@@ -1,6 +1,6 @@
 # 小米云盘PC 更新日志
 
-## 1.1.0 · 待发布
+## 1.2.0 · 待发布
 
 截至 2026 年 12 月 23 日，本节汇总自首次制作 Windows 安装包以来的改动。早期 MSI 属于测试构建，仓库中的 `v1.0.0` 标签仍指向安装版开发前的代码。
 
@@ -34,8 +34,8 @@
 
 | 安装包 | 大小 | 运行环境 |
 | --- | ---: | --- |
-| `MiCloudDrive-1.1.0-net48-x64.msi` | 1.13 MiB | .NET Framework 4.8 或 4.8.1，通常已随 Windows 11 安装 |
-| `MiCloudDrive-1.1.0-net10-x64.msi` | 5.55 MiB | [.NET 10 Windows Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) |
+| `MiCloudDrive-1.2.0-net48-x64.msi` | 1.14 MiB | .NET Framework 4.8 或 4.8.1，通常已随 Windows 11 安装 |
+| `MiCloudDrive-1.2.0-net10-x64.msi` | 5.57 MiB | [.NET 10 Windows Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) |
 
 ### 界面与兼容性
 
@@ -45,7 +45,7 @@
 
 ### 构建、测试与发布
 
-- [安装包构建脚本](installer/build.ps1) 一次编译并测试两个版本，生成两份 MSI 和一份 `MiCloudDrive-1.1.0-SHA256SUMS.txt` 校验文件。
+- [安装包构建脚本](installer/build.ps1) 一次编译并测试两个版本，生成两份 MSI 和一份 `MiCloudDrive-1.2.0-SHA256SUMS.txt` 校验文件。
 - 新增加密登录恢复、临时断网、授权过期、记录损坏和退出登录测试，补充主窗口与退出确认框的深浅色标题栏测试。
 - 新增 [GitHub Actions 发布流程](.github/workflows/release.yml)。推送与项目版本一致的版本标签后，流程会构建并校验两份安装包，将安装包和校验文件上传到同一个草稿，全部上传成功后再发布。
 
