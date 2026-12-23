@@ -156,7 +156,9 @@ internal sealed class DesktopTests : Application
         await Until(() => window.OpenDrive.IsEnabled);
         ClickButton(window, "ChangeFolder");
         ClickButton(window, "CancelFolder");
-        Check(window.OpenDrive.IsEnabled && window.CurrentFolder.Text == location.Root(home), "Cancel retains the current connection");
+        Check(window.OpenDrive.IsEnabled && window.CurrentFolder.Text == home, "Cancel retains the current connection");
+        Check(Equals(window.CurrentFolder.ToolTip, home) && window.FindName("Account") == null &&
+            !window.LoginNotice.IsVisible && !window.SaveWarning.IsVisible, "Dashboard hides internal path, account and login notice");
         ClickButton(window, "ChangeFolder");
         string bad = Path.Combine(home, "broken");
         var account = Directory.CreateDirectory(Path.GetDirectoryName(location.Root(bad))!);
@@ -164,12 +166,12 @@ internal sealed class DesktopTests : Application
         Preview(bad);
         ClickButton(window, "ApplyFolder");
         await Until(() => window.FolderHint.Text.StartsWith("切换失败") && window.OpenDrive.IsEnabled);
-        Check(location.Load() == home && window.CurrentFolder.Text == location.Root(home), "Failed switch restores old root and settings");
+        Check(location.Load() == home && window.CurrentFolder.Text == home, "Failed switch restores old root and settings");
         string next = Directory.CreateDirectory(Path.Combine(home, "new")).FullName;
         Preview(next);
         ClickButton(window, "ApplyFolder");
         await Until(() => window.OpenDrive.IsEnabled && location.Load() == next);
-        Check(window.CurrentFolder.Text == location.Root(next), "Switch connects and saves new folder");
+        Check(window.CurrentFolder.Text == next && Equals(window.CurrentFolder.ToolTip, next), "Switch connects and saves new folder");
         ClickButton(window, "SignOut");
         await Until(() => window.LoginPage.IsVisible);
         CloudConnection.Unregister(location.Root(home));

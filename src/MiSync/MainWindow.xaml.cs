@@ -181,10 +181,10 @@ public partial class MainWindow : Window
         try
         {
             account.SaveLogin(PreviousHome, parent);
-            Footnote.Text = account.LoginSummary;
+            SaveWarning.Visibility = Visibility.Collapsed;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
-        { Footnote.Text = "无法保存登录状态，下次启动需重新扫码。"; }
+        { SaveWarning.Visibility = Visibility.Visible; }
     }
 
     private static string Describe(Exception error) => error switch
@@ -212,8 +212,7 @@ public partial class MainWindow : Window
         LoginPage.Visibility = Visibility.Collapsed;
         SignOut.Visibility = Visibility.Visible;
         string id = drive!.AccountId;
-        Account.Text = "小米账号  " + (id.Length >= 5 ? "•••• " + id.Substring(id.Length - 4) : "••••");
-        Footnote.Text = "关闭窗口后，小米云盘PC会在托盘继续运行。";
+        FolderAccount.Text = "小米账号  " + (id.Length >= 5 ? "•••• " + id.Substring(id.Length - 4) : "••••");
         uploaded = downloads = itemCount = recycled = 0;
         ChooseFolder(new SyncLocation(id, settingsHome));
     }
@@ -309,8 +308,6 @@ public partial class MainWindow : Window
             var completed = new Progress<SyncResult>(r =>
             {
                 if (!Current()) return;
-                if (account is XiaomiDrive loggedIn && !Footnote.Text.StartsWith("无法保存", StringComparison.Ordinal))
-                    Footnote.Text = loggedIn.LoginSummary;
                 uploaded += r.ToCloud;
                 recycled += r.Recycled;
                 if (r.FullScan) itemCount = r.Scanned;
@@ -421,7 +418,7 @@ public partial class MainWindow : Window
         ShowIssues([]);
         LoginPage.Visibility = Visibility.Visible;
         SyncPage.Visibility = SignOut.Visibility = Issues.Visibility = Visibility.Collapsed;
-        Footnote.Text = "非官方客户端 · 登录状态将加密保存在本机";
+        SaveWarning.Visibility = Visibility.Collapsed;
     }
 
     private async void SignOutClick(object sender, RoutedEventArgs e)

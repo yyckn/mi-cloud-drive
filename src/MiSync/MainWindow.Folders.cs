@@ -26,7 +26,6 @@ public partial class MainWindow
     {
         SyncPage.Visibility = Issues.Visibility = Visibility.Collapsed;
         FolderPage.Visibility = Visibility.Visible;
-        FolderAccount.Text = Account.Text;
         CancelFolder.Visibility = confirmed == null ? Visibility.Collapsed : Visibility.Visible;
         PreviewFolder(confirmed ?? saved);
     }
@@ -73,7 +72,7 @@ public partial class MainWindow
     {
         FolderPage.Visibility = Visibility.Collapsed;
         SyncPage.Visibility = Visibility.Visible;
-        CurrentFolder.ToolTip = CurrentFolder.Text = folders!.Root(confirmed!);
+        CurrentFolder.ToolTip = CurrentFolder.Text = confirmed!;
         ShowIssues(issues);
     }
 
