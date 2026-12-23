@@ -171,6 +171,20 @@ internal sealed class DesktopTests : Application
         Check(window.FolderCard.ActualHeight < 95 && window.SyncCard.ActualHeight < 95 &&
             window.StartupCard.IsVisible && window.DeleteNotice.TranslatePoint(new Point(), window.SyncPage).Y +
             window.DeleteNotice.ActualHeight <= window.SyncPage.ActualHeight, "Compact cards and startup fit fixed window");
+        Point Origin(FrameworkElement element) => element.TranslatePoint(new Point(), window.SyncPage);
+        var cards = new[] { window.FolderCard, window.SyncCard, window.StartupCard };
+        var icons = new[] { window.FolderIcon, window.SyncIcon, window.StartupIcon };
+        var titles = new[] { window.Location, window.Step, window.StartupTitle };
+        Check(cards.All(c => Math.Abs(c.ActualHeight - 68) <= 3) &&
+            Enumerable.Range(1, 2).All(i => Math.Abs(Origin(cards[i]).Y - Origin(cards[i-1]).Y -
+                cards[i-1].ActualHeight - 4) <= 1), "Settings cards: content height and spacing");
+        Check(icons.All(icon => Math.Abs(icon.ActualWidth - 20) <= 1 && Math.Abs(icon.ActualHeight - 20) <= 1 &&
+            Math.Abs(Origin(icon).X - 20) <= 1) && titles.All(t => Math.Abs(Origin(t).X - 58) <= 2),
+            "Settings icons and titles share a grid");
+        Check(new[] { window.OpenDrive, window.ChangeFolder, window.SyncNow, window.StartStop }
+            .All(b => Math.Abs(b.ActualHeight - 32) <= 1) &&
+            Math.Abs(Origin(window.OpenDrive).X - Origin(window.StartStop).X) <= 1 &&
+            Math.Abs(Origin(window.SyncNow).X - Origin(window.ChangeFolder).X) <= 1, "Settings actions align");
         void ToggleStartup() => typeof(System.Windows.Controls.Primitives.ToggleButton)
             .GetMethod("OnClick", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window.AutoStart, null);
         ToggleStartup();

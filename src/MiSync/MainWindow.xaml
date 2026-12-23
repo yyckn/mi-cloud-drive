@@ -116,67 +116,47 @@
         <Grid Grid.Row="2" Name="SyncPage" Visibility="Collapsed">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="8"/>
+                <RowDefinition Height="4"/>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="8"/>
+                <RowDefinition Height="4"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <Border Name="FolderCard" Style="{StaticResource Card}" Padding="21,12">
+            <Border Name="FolderCard" Style="{StaticResource SettingCard}">
                 <DockPanel>
-                    <Viewbox Width="54" Height="50" Margin="0,0,18,0">
-                        <Canvas Width="58" Height="50">
-                            <Path Fill="#E49722" Data="M1,10 Q1,5 6,5 L22,5 Q25,5 29,10 L49,10 Q54,10 54,15 L54,38 Q54,43 49,43 H6 Q1,43 1,38 Z"/>
-                            <Rectangle Canvas.Left="5" Canvas.Top="13" Width="45" Height="20" Fill="#FFFCF2" RadiusX="2" RadiusY="2"/>
-                            <Path Data="M1,21 Q1,17 6,17 H25 Q28,17 31,14 H49 Q54,14 54,19 V39 Q54,44 49,44 H6 Q1,44 1,39 Z">
-                                <Path.Fill>
-                                    <LinearGradientBrush StartPoint="0,0" EndPoint=".25,1">
-                                        <GradientStop Color="#FFE48E" Offset="0"/>
-                                        <GradientStop Color="#FFC550" Offset="1"/>
-                                    </LinearGradientBrush>
-                                </Path.Fill>
-                            </Path>
-                            <Path Data="M30,47 C20,47 19,34 28,32 C31,20 47,21 50,33 C60,34 60,47 51,47 Z">
-                                <Path.Fill>
-                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0.8,1">
-                                        <GradientStop Color="#45BDFF" Offset="0"/>
-                                        <GradientStop Color="#1266DB" Offset="1"/>
-                                    </LinearGradientBrush>
-                                </Path.Fill>
-                            </Path>
-                        </Canvas>
-                    </Viewbox>
+                    <Path Name="FolderIcon" Style="{StaticResource SettingIcon}"
+                          Data="M1,6.5 V4.5 Q1,2.5 3,2.5 H7 L10,5 H17 Q19,5 19,7 V15.5 Q19,17.5 17,17.5 H3 Q1,17.5 1,15.5 Z M1,8 H19"/>
                     <Button Name="OpenDrive" Content="打开云盘" Style="{DynamicResource AccentButtonStyle}"
-                            MinWidth="108" MinHeight="36" Click="OpenDriveClick" DockPanel.Dock="Right"
+                            MinWidth="88" Height="32" Click="OpenDriveClick" DockPanel.Dock="Right"
                             VerticalAlignment="Center" IsEnabled="False"/>
-                    <Button DockPanel.Dock="Right" Name="ChangeFolder" Content="更改位置" Click="ChangeFolderClick" VerticalAlignment="Center" Margin="8,0,8,0" MinHeight="36"/>
+                    <Button DockPanel.Dock="Right" Name="ChangeFolder" Content="更改位置" Click="ChangeFolderClick" VerticalAlignment="Center" Margin="12,0,8,0" Height="32" MinWidth="88"/>
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock Name="Location" Text="正在连接文件资源管理器…" FontSize="16" FontWeight="SemiBold"/>
-                        <TextBlock Name="CurrentFolder" Style="{StaticResource Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+                        <TextBlock Name="Location" Text="正在连接文件资源管理器…" Style="{StaticResource SettingTitle}"/>
+                        <TextBlock Name="CurrentFolder" Style="{StaticResource SettingDetail}"/>
                     </StackPanel>
                 </DockPanel>
             </Border>
-            <Border Name="SyncCard" Grid.Row="2" Style="{StaticResource Card}" Padding="21,13">
+            <Border Name="SyncCard" Grid.Row="2" Style="{StaticResource SettingCard}">
                 <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="10,0,0,0" VerticalAlignment="Center">
-                        <Button Name="SyncNow" Content="刷新" Margin="0,0,8,0" Click="SyncNowClick"/>
-                        <Button Name="StartStop" Content="断开云盘" IsEnabled="False" Click="StartStopClick"/>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center">
+                        <Button Name="SyncNow" Height="32" MinWidth="88" Content="刷新" Margin="0,0,8,0" Click="SyncNowClick"/>
+                        <Button Name="StartStop" Height="32" MinWidth="88" Content="断开云盘" IsEnabled="False" Click="StartStopClick"/>
                     </StackPanel>
-                    <TextBlock Text="&#xE895;" Style="{StaticResource Glyph}" FontSize="22" Width="54" Margin="0,0,18,0"/>
+                    <Path Name="SyncIcon" Style="{StaticResource SettingIcon}"
+                          Data="M1.5,8 A8.8,8.8 0 0 1 17.5,5.5 L18.5,7 M18.5,2.5 V7 H14 M18.5,12 A8.8,8.8 0 0 1 2.5,14.5 L1.5,13 M1.5,17.5 V13 H6"/>
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock Name="Step" Text="正在连接" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock Name="Detail" Text="正在准备云端目录…" Style="{StaticResource Caption}" Margin="0,5,0,0"
-                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Name="Step" Text="正在连接" Style="{StaticResource SettingTitle}"/>
+                        <TextBlock Name="Detail" Text="正在准备云端目录…" Style="{StaticResource SettingDetail}"/>
                     </StackPanel>
                 </DockPanel>
             </Border>
-            <Border Grid.Row="4" Name="StartupCard" Style="{StaticResource Card}" Padding="21,13">
+            <Border Grid.Row="4" Name="StartupCard" Style="{StaticResource SettingCard}">
                 <DockPanel>
-                    <ToggleButton Name="AutoStart" DockPanel.Dock="Right" VerticalAlignment="Center"
+                    <ToggleButton Name="AutoStart" Height="32" DockPanel.Dock="Right" VerticalAlignment="Center"
                                   AutomationProperties.Name="开机自启" Checked="StartupChanged" Unchecked="StartupChanged" Cursor="Hand">
                         <ToggleButton.Template>
                             <ControlTemplate TargetType="ToggleButton">
-                                <StackPanel Orientation="Horizontal">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Name="Label" Text="关" Margin="0,0,10,0" Style="{StaticResource Caption}"/>
                                     <Border x:Name="Track" Width="42" Height="22" CornerRadius="11" BorderThickness="1"
                                             BorderBrush="{DynamicResource TextFillColorSecondaryBrush}" Background="Transparent">
@@ -200,10 +180,11 @@
                             </ControlTemplate>
                         </ToggleButton.Template>
                     </ToggleButton>
-                    <TextBlock Text="&#xE7E8;" Style="{StaticResource Glyph}" FontSize="22" Width="54" Margin="0,0,18,0"/>
+                    <Path Name="StartupIcon" Style="{StaticResource SettingIcon}"
+                          Data="M10,1 V9 M5.5,3.5 A8.4,8.4 0 1 0 14.5,3.5"/>
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="开机自启" FontWeight="SemiBold"/>
-                        <TextBlock Text="登录 Windows 后在托盘运行" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
+                        <TextBlock Name="StartupTitle" Text="开机自启" Style="{StaticResource SettingTitle}"/>
+                        <TextBlock Text="登录 Windows 后在托盘运行" Style="{StaticResource SettingDetail}"/>
                     </StackPanel>
                 </DockPanel>
             </Border>
@@ -213,7 +194,7 @@
                            ToolTip="连接云盘时，删除已同步文件会将其移入云端回收站。仅需腾出本地空间时，请选择「释放空间」。"/>
             </DockPanel>
         </Grid>
-        <DockPanel Grid.Row="3" Margin="2,12,0,0" MinHeight="34">
+        <DockPanel Grid.Row="3" Margin="0,12,0,0" Height="32">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button Name="Issues" Click="IssuesClick" Margin="0,0,8,0" Visibility="Collapsed"/>
                 <Button Name="ToTray" Content="收起到托盘" Click="ToTrayClick"/>
