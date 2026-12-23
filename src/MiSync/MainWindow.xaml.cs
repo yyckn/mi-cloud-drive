@@ -184,7 +184,7 @@ public partial class MainWindow : Window
             if (resume)
             {
                 confirmed = parent;
-                ShowDashboard();
+                ShowFolderPage();
                 StartMount();
             }
         }
@@ -243,7 +243,6 @@ public partial class MainWindow : Window
         LoginPage.Visibility = Visibility.Collapsed;
         SignOut.Visibility = Visibility.Visible;
         string id = drive!.AccountId;
-        FolderAccount.Text = "小米账号  " + (id.Length >= 5 ? "•••• " + id.Substring(id.Length - 4) : "••••");
         uploaded = downloads = itemCount = recycled = 0;
         ChooseFolder(new SyncLocation(id, settingsHome));
     }
@@ -256,6 +255,7 @@ public partial class MainWindow : Window
 
     private void StartStopClick(object sender, RoutedEventArgs e)
     {
+        if (switching) return;
         if (syncing == null) { StartMount(); return; }
         StartStop.IsEnabled = SyncNow.IsEnabled = OpenDrive.IsEnabled = false;
         SetStatus("正在断开");
@@ -284,13 +284,12 @@ public partial class MainWindow : Window
         using var control = new CancellationTokenSource();
         syncing = control;
         bool Current() => syncing == control && !control.IsCancellationRequested && !closing;
-        ChangeFolder.IsEnabled = false;
+        FolderCard.IsEnabled = false;
         bool reconnect = false;
         bool connected = false;
         string? loginError = null;
         SyncNow.IsEnabled = StartStop.IsEnabled = OpenDrive.IsEnabled = false;
         StartStop.Content = "断开云盘";
-        Location.Text = "正在连接文件资源管理器…";
         ShowIssues([]);
         SetStatus("连接中", Busy);
         SetStep("正在连接云盘", "正在准备本地占位文件…");
@@ -324,10 +323,9 @@ public partial class MainWindow : Window
             saved = parent;
             if (account is XiaomiDrive cloud) SaveSession(cloud, parent);
             connected = true;
-            ChangeFolder.IsEnabled = true;
+            FolderCard.IsEnabled = true;
             control.Token.ThrowIfCancellationRequested();
             mounted = session;
-            Location.Text = "资源管理器左侧  ›  小米云盘";
             StartStop.IsEnabled = OpenDrive.IsEnabled = SyncNow.IsEnabled = true;
             SetStatus("已连接", Ok);
             SetStep("正在读取云端目录", "只读取文件信息，首次加载可能需要一点时间。");
@@ -378,10 +376,9 @@ public partial class MainWindow : Window
             try { if (session != null) await Task.Run(session.Dispose); }
             catch (Exception ex) { SetStep("未能完全断开云盘", Describe(ex)); }
             syncing = null;
-            ChangeFolder.IsEnabled = StartStop.IsEnabled = true;
+            FolderCard.IsEnabled = StartStop.IsEnabled = true;
             SignOut.IsEnabled = !switching;
             StartStop.Content = "连接云盘";
-            Location.Text = reconnect ? "未能连接云盘，请重试" : "云盘已断开";
         }
         if (!connected && reconnect && !closing && !control.IsCancellationRequested)
         {
@@ -395,7 +392,6 @@ public partial class MainWindow : Window
             }
             else
             {
-                ShowDashboard();
                 StartMount();
                 ShowFolderPage();
                 PreviewFolder(parent);
@@ -457,7 +453,7 @@ public partial class MainWindow : Window
         if (closing || drive == null) return;
         if (syncing != null)
         {
-            ChangeFolder.IsEnabled = SignOut.IsEnabled = false;
+            FolderCard.IsEnabled = SignOut.IsEnabled = false;
             StartStopClick(sender, e);
             if (active != null) await active;
             if (closing || drive == null) return;

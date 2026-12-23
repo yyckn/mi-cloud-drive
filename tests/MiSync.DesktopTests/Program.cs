@@ -127,7 +127,7 @@ internal sealed class DesktopTests : Application
             Check(window.TryFindResource(name) != null, "Theme resource: " + name);
 #endif
         var icon = IconOf(window)!;
-        Check(window.ResizeMode == ResizeMode.CanMinimize && window.Width == 690 && window.Height == 462,
+        Check(window.ResizeMode == ResizeMode.CanMinimize && window.Width == 690 && window.Height == 502,
             "Fixed-size main window retains minimize");
         Check(window.Title == "小米云盘PC" && window.AppVersion.Text == "v" +
             typeof(MiSync.MainWindow).Assembly.GetName().Version!.ToString(3) && icon.Visible,
@@ -153,7 +153,7 @@ internal sealed class DesktopTests : Application
         window.ShowSync(cloud, home);
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         Check(window.FolderPage.IsVisible && !window.SyncPage.IsVisible && !window.OpenDrive.IsEnabled &&
-            !window.CancelFolder.IsVisible, "Selection required before connection");
+            !window.OpenDrive.IsVisible && !window.CancelFolder.IsVisible, "Selection required before connection");
         ClickButton(window, "DefaultFolder");
         Check(window.FolderPreview.Text.EndsWith(location.Root(MiSync.Core.Mount.SyncLocation.DefaultParent)) &&
             window.ApplyFolder.IsVisible && window.ApplyFolder.TranslatePoint(new Point(),window).Y + window.ApplyFolder.ActualHeight <
@@ -162,29 +162,39 @@ internal sealed class DesktopTests : Application
         Preview(home);
         ClickButton(window, "ApplyFolder");
         await Until(() => window.OpenDrive.IsEnabled);
-        ClickButton(window, "ChangeFolder");
-        ClickButton(window, "CancelFolder");
-        Check(window.OpenDrive.IsEnabled && window.CurrentFolder.Text == home, "Cancel retains the current connection");
-        Check(Equals(window.CurrentFolder.ToolTip, home) && window.FindName("Account") == null &&
-            !window.LoginNotice.IsVisible && !window.SaveWarning.IsVisible, "Dashboard hides internal path, account and login notice");
+        ClickButton(window, "DefaultFolder");
         window.UpdateLayout();
-        Check(window.FolderCard.ActualHeight < 95 && window.SyncCard.ActualHeight < 95 &&
-            window.StartupCard.IsVisible && window.DeleteNotice.TranslatePoint(new Point(), window.SyncPage).Y +
+        Check(window.CancelFolder.IsVisible && window.ApplyFolder.IsVisible && window.SyncCard.IsVisible &&
+            location.Load() == home && window.StartupCard.TranslatePoint(new Point(), window).Y +
+            window.StartupCard.ActualHeight <= window.ExitApp.TranslatePoint(new Point(), window).Y,
+            "Pending folder fits inline and keeps original connection");
+        ClickButton(window, "CancelFolder");
+        window.UpdateLayout();
+        Check(window.OpenDrive.IsEnabled && window.ParentPath.Text == home && !window.ApplyFolder.IsVisible,
+            "Cancel retains the current connection");
+        Check(Equals(window.ParentPath.ToolTip, home) && window.FindName("FolderAccount") == null &&
+            window.FolderPreview.Text.EndsWith(location.Root(home)) && !window.LoginNotice.IsVisible &&
+            !window.SaveWarning.IsVisible, "Dashboard shows actual path without account or login notice");
+        Check(window.StartupCard.IsVisible && window.DeleteNotice.IsVisible &&
+            window.DeleteNotice.TranslatePoint(new Point(), window.SyncPage).Y +
             window.DeleteNotice.ActualHeight <= window.SyncPage.ActualHeight, "Compact cards and startup fit fixed window");
         Point Origin(FrameworkElement element) => element.TranslatePoint(new Point(), window.SyncPage);
         var cards = new[] { window.FolderCard, window.SyncCard, window.StartupCard };
         var icons = new[] { window.FolderIcon, window.SyncIcon, window.StartupIcon };
         var titles = new[] { window.Location, window.Step, window.StartupTitle };
-        Check(cards.All(c => Math.Abs(c.ActualHeight - 68) <= 3) &&
+        Check(cards.Skip(1).All(c => Math.Abs(c.ActualHeight - 68) <= 3) &&
             Enumerable.Range(1, 2).All(i => Math.Abs(Origin(cards[i]).Y - Origin(cards[i-1]).Y -
                 cards[i-1].ActualHeight - 4) <= 1), "Settings cards: content height and spacing");
         Check(icons.All(icon => Math.Abs(icon.ActualWidth - 20) <= 1 && Math.Abs(icon.ActualHeight - 20) <= 1 &&
             Math.Abs(Origin(icon).X - 20) <= 1) && titles.All(t => Math.Abs(Origin(t).X - 58) <= 2),
             "Settings icons and titles share a grid");
-        Check(new[] { window.OpenDrive, window.ChangeFolder, window.SyncNow, window.StartStop }
+        Check(new[] { window.OpenDrive, window.DefaultFolder, window.BrowseFolder, window.SyncNow, window.StartStop }
             .All(b => Math.Abs(b.ActualHeight - 32) <= 1) &&
-            Math.Abs(Origin(window.OpenDrive).X - Origin(window.StartStop).X) <= 1 &&
-            Math.Abs(Origin(window.SyncNow).X - Origin(window.ChangeFolder).X) <= 1, "Settings actions align");
+            Math.Abs(Origin(window.BrowseFolder).X - Origin(window.StartStop).X) <= 1 &&
+            Math.Abs(Origin(window.SyncNow).X - Origin(window.DefaultFolder).X) <= 1, "Settings actions align");
+        Check(window.OpenDrive.IsVisible && Math.Abs(Origin(window.OpenDrive).Y - Origin(window.ExitApp).Y) <= 1 &&
+            Math.Abs(Origin(window.OpenDrive).X - Origin(window.ExitApp).X - window.ExitApp.ActualWidth - 8) <= 1,
+            "Open drive is right of permanent exit");
         void ToggleStartup() => typeof(System.Windows.Controls.Primitives.ToggleButton)
             .GetMethod("OnClick", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window.AutoStart, null);
         ToggleStartup();
@@ -193,19 +203,18 @@ internal sealed class DesktopTests : Application
         window.AutoStart.IsChecked = true;
         Check(startup.Enabled && window.AutoStart.IsChecked == true, "Startup can be enabled again via toggle state");
         Directory.Delete(fixture, true);
-        ClickButton(window, "ChangeFolder");
         string bad = Path.Combine(home, "broken");
         var account = Directory.CreateDirectory(Path.GetDirectoryName(location.Root(bad))!);
         File.WriteAllText(Path.Combine(account.FullName, "catalog.json"), "invalid");
         Preview(bad);
         ClickButton(window, "ApplyFolder");
         await Until(() => window.FolderHint.Text.StartsWith("切换失败") && window.OpenDrive.IsEnabled);
-        Check(location.Load() == home && window.CurrentFolder.Text == home, "Failed switch restores old root and settings");
+        Check(location.Load() == home && window.ParentPath.Text == bad && window.CancelFolder.IsVisible, "Failed switch restores old root and settings");
         string next = Directory.CreateDirectory(Path.Combine(home, "new")).FullName;
         Preview(next);
         ClickButton(window, "ApplyFolder");
         await Until(() => window.OpenDrive.IsEnabled && location.Load() == next);
-        Check(window.CurrentFolder.Text == next && Equals(window.CurrentFolder.ToolTip, next), "Switch connects and saves new folder");
+        Check(window.ParentPath.Text == next && Equals(window.ParentPath.ToolTip, next), "Switch connects and saves new folder");
         ClickButton(window, "SignOut");
         await Until(() => window.LoginPage.IsVisible);
         CloudConnection.Unregister(location.Root(home));

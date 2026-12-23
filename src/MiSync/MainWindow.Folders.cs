@@ -24,7 +24,9 @@ public partial class MainWindow
 
     private void ShowFolderPage()
     {
-        SyncPage.Visibility = Issues.Visibility = Visibility.Collapsed;
+        SyncPage.Visibility = confirmed == null ? Visibility.Collapsed : Visibility.Visible;
+        FolderCard.IsEnabled = syncing == null || mounted != null;
+        ShowIssues(issues);
         FolderPage.Visibility = Visibility.Visible;
         CancelFolder.Visibility = confirmed == null ? Visibility.Collapsed : Visibility.Visible;
         PreviewFolder(confirmed ?? saved);
@@ -35,14 +37,15 @@ public partial class MainWindow
         selected = parent;
         ParentPath.ToolTip = ParentPath.Text = parent;
         FolderPreview.ToolTip = FolderPreview.Text = "实际路径  " + folders!.Root(parent);
-        bool changing = !StringComparer.OrdinalIgnoreCase.Equals(parent, saved);
-        FolderHint.ToolTip = FolderHint.Text = changing
-            ? "切换后，旧文件保留在原处。请先完成上传，未上传的修改不会自动迁移。"
-            : "确认后开始同步。打开文件时按需下载，新建和编辑的文件会自动上传。";
+        bool pending = !StringComparer.OrdinalIgnoreCase.Equals(parent, confirmed);
+        FolderActions.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
+        DeleteNotice.Visibility = pending ? Visibility.Collapsed : Visibility.Visible;
+        FolderHint.ToolTip = FolderHint.Text = pending && !StringComparer.OrdinalIgnoreCase.Equals(parent, saved)
+            ? "旧目录会保留，未上传的修改不会自动迁移。请先完成上传。"
+            : "";
         ApplyFolder.Content = confirmed == null ? "开始同步" : "确认位置";
     }
 
-    private void ChangeFolderClick(object sender, RoutedEventArgs e) => ShowFolderPage();
     private void DefaultClick(object sender, RoutedEventArgs e) => PreviewFolder(SyncLocation.DefaultParent);
 
     private void BrowseClick(object sender, RoutedEventArgs e)
@@ -68,22 +71,14 @@ public partial class MainWindow
 #endif
     }
 
-    private void ShowDashboard()
-    {
-        FolderPage.Visibility = Visibility.Collapsed;
-        SyncPage.Visibility = Visibility.Visible;
-        CurrentFolder.ToolTip = CurrentFolder.Text = confirmed!;
-        ShowIssues(issues);
-    }
-
-    private void CancelFolderClick(object sender, RoutedEventArgs e) => ShowDashboard();
+    private void CancelFolderClick(object sender, RoutedEventArgs e) => ShowFolderPage();
 
     private async void ApplyFolderClick(object sender, RoutedEventArgs e)
     {
         if (switching || closing || folders == null || drive == null) return;
         if (StringComparer.OrdinalIgnoreCase.Equals(confirmed, selected))
         {
-            ShowDashboard();
+            ShowFolderPage();
             return;
         }
         if (syncing != null && mounted == null) return;
@@ -103,7 +98,7 @@ public partial class MainWindow
             }
             var fallback = resume ? confirmed : null;
             confirmed = selected;
-            ShowDashboard();
+            ShowFolderPage();
             StartMount(fallback);
         }
         catch (Exception ex)
