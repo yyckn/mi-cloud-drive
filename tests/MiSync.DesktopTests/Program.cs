@@ -127,8 +127,19 @@ internal sealed class DesktopTests : Application
             Check(window.TryFindResource(name) != null, "Theme resource: " + name);
 #endif
         var icon = IconOf(window)!;
-        Check(window.ResizeMode == ResizeMode.CanMinimize && window.Width == 690 && window.Height == 502,
-            "Fixed-size main window retains minimize");
+        Check(window.ResizeMode == ResizeMode.CanResize && window.Width > window.MinWidth && window.Height > window.MinHeight,
+            "Resizable main window supports smaller and larger sizes");
+        var now = new DateTimeOffset(2026, 3, 4, 12, 0, 0, TimeSpan.Zero);
+        string Ago(int seconds) => MiSync.MainWindow.RelativeTime(now.AddSeconds(-seconds), now);
+        Check(Ago(0) == "0秒前" && Ago(59) == "59秒前" && Ago(60) == "1分钟前" &&
+            Ago(3599) == "59分钟前" && Ago(3600) == "今天 11:00", "Seconds, minutes and hour boundaries");
+        Check(Ago(86400) == "昨天 12:00" && Ago(172800) == "前天 12:00" &&
+            Ago(259200) == "03月01日 12:00" && Ago(86400 * 63) == "2025年12月31日 12:00",
+            "Calendar day and year boundaries");
+        var midnight = new DateTimeOffset(2026, 1, 1, 0, 15, 0, TimeSpan.Zero);
+        Check(MiSync.MainWindow.RelativeTime(midnight.AddMinutes(-30), midnight) == "30分钟前" &&
+            MiSync.MainWindow.RelativeTime(midnight.AddHours(-1), midnight) == "昨天 23:15",
+            "Elapsed minutes take priority across midnight");
         Check(window.Title == "小米云盘PC" && window.AppVersion.Text == "v" +
             typeof(MiSync.MainWindow).Assembly.GetName().Version!.ToString(3) && icon.Visible,
             "Startup title, version and persistent tray icon");
@@ -161,7 +172,23 @@ internal sealed class DesktopTests : Application
         void Preview(string path) => typeof(MainWindow).GetMethod("PreviewFolder", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, [path]);
         Preview(home);
         ClickButton(window, "ApplyFolder");
-        await Until(() => window.OpenDrive.IsEnabled);
+        await Until(() => window.OpenDrive.IsEnabled && window.Step.Text == "云盘已就绪");
+        var summary = window.Detail.Text;
+        Check(summary.EndsWith("秒前 已同步 0 项，上传了 0 个文件，下载了 0 个文件"), "Ready summary format");
+        await Until(() => window.Detail.Text != summary && window.Detail.Text.Contains("秒前 已同步"));
+        var width = window.FolderCard.ActualWidth;
+        window.Width = 960;
+        window.Height = 650;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(window.FolderCard.ActualWidth > width + 200, "Settings expand with window");
+        window.Width = window.MinWidth;
+        window.Height = window.MinHeight;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(window.FolderPage.ScrollableWidth == 0 && window.Detail.ActualHeight <= 32 &&
+            window.OpenDrive.IsVisible, "Minimum size keeps actions available");
+        window.Width = 690;
+        window.Height = 502;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         ClickButton(window, "DefaultFolder");
         window.UpdateLayout();
         Check(window.CancelFolder.IsVisible && window.ApplyFolder.IsVisible && window.SyncCard.IsVisible &&
@@ -177,7 +204,7 @@ internal sealed class DesktopTests : Application
             !window.SaveWarning.IsVisible, "Dashboard shows actual path without account or login notice");
         Check(window.StartupCard.IsVisible && window.DeleteNotice.IsVisible &&
             window.DeleteNotice.TranslatePoint(new Point(), window.SyncPage).Y +
-            window.DeleteNotice.ActualHeight <= window.SyncPage.ActualHeight, "Compact cards and startup fit fixed window");
+            window.DeleteNotice.ActualHeight <= window.SyncPage.ActualHeight, "Compact cards and startup fit default window");
         Point Origin(FrameworkElement element) => element.TranslatePoint(new Point(), window.SyncPage);
         var cards = new[] { window.FolderCard, window.SyncCard, window.StartupCard };
         var icons = new[] { window.FolderIcon, window.SyncIcon, window.StartupIcon };

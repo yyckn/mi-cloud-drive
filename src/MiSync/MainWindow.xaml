@@ -2,7 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Background="{DynamicResource ApplicationBackgroundBrush}"
         Title="小米云盘PC" WindowStartupLocation="CenterScreen" Width="690" Height="502"
-        ResizeMode="CanMinimize" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="14"
+        ResizeMode="CanResize" MinWidth="640" MinHeight="450" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="14"
         Foreground="{DynamicResource TextFillColorPrimaryBrush}" UseLayoutRounding="True"
         Loaded="OnLoaded" Closing="OnClosing" StateChanged="OnStateChanged">
     <Window.Resources>
@@ -22,7 +22,7 @@
             </MenuItem>
         </ContextMenu>
     </Window.Resources>
-    <Grid Margin="28,18,28,16" MaxWidth="760" MaxHeight="470">
+    <Grid Margin="28,18,28,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="18"/>
@@ -92,7 +92,9 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Row="2" Name="FolderPage" Visibility="Collapsed">
+        <ScrollViewer Grid.Row="2" Name="FolderPage" Visibility="Collapsed"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
@@ -137,7 +139,7 @@
                               Data="M1.5,8 A8.8,8.8 0 0 1 17.5,5.5 L18.5,7 M18.5,2.5 V7 H14 M18.5,12 A8.8,8.8 0 0 1 2.5,14.5 L1.5,13 M1.5,17.5 V13 H6"/>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock Name="Step" Text="正在连接" Style="{StaticResource SettingTitle}"/>
-                            <TextBlock Name="Detail" Text="正在准备云端目录…" Style="{StaticResource SettingDetail}"/>
+                            <TextBlock Name="Detail" TextWrapping="Wrap" MaxHeight="32" Text="正在准备云端目录…" Style="{StaticResource SettingDetail}"/>
                         </StackPanel>
                     </DockPanel>
                 </Border>
@@ -185,7 +187,8 @@
                                ToolTip="连接云盘时，删除已同步文件会将其移入云端回收站。仅需腾出本地空间时，请选择「释放空间」。"/>
                 </DockPanel>
             </Grid>
-        </Grid>
+          </Grid>
+        </ScrollViewer>
         <DockPanel Grid.Row="3" Margin="0,12,0,0" Height="32">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button Name="Issues" Click="IssuesClick" Margin="0,0,8,0" Visibility="Collapsed"/>

@@ -27,7 +27,9 @@ public partial class MainWindow : Window
     private bool closing;
     private (string Account, string Parent)? interrupted;
     private IReadOnlyList<SyncIssue> issues = [];
-    private int uploaded, recycled;
+    private readonly System.Windows.Threading.DispatcherTimer summaryTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private DateTimeOffset? lastSync;
+    private int uploaded;
     private int downloads;
     private int itemCount;
     private const string Ok = "SystemFillColorSuccessBrush";
@@ -46,6 +48,8 @@ public partial class MainWindow : Window
         this.startLogin = startLogin ?? BeginLogin;
         this.openCloudFolder = openCloudFolder ?? OpenCloudFolder;
         InitializeComponent();
+        summaryTimer.Tick += (_, _) => UpdateSummary();
+        Detail.IsVisibleChanged += (_, _) => UpdateSummary();
 #if NETFRAMEWORK
         FrameworkTheme.TrackCaption(this);
 #endif
@@ -98,8 +102,41 @@ public partial class MainWindow : Window
 
     private void SetStep(string heading, string message)
     {
+        lastSync = null;
+        summaryTimer.Stop();
         Step.ToolTip = Step.Text = heading;
         Detail.ToolTip = Detail.Text = message;
+    }
+
+    internal static string RelativeTime(DateTimeOffset then, DateTimeOffset now)
+    {
+        var age = now - then;
+        if (age.TotalSeconds < 60) return $"{Math.Max(0, (int)age.TotalSeconds)}秒前";
+        if (age.TotalMinutes < 60) return $"{(int)age.TotalMinutes}分钟前";
+        var format = (now.Date - then.Date).Days switch
+        {
+            0 => "今天 HH:mm",
+            1 => "昨天 HH:mm",
+            2 => "前天 HH:mm",
+            _ => then.Year == now.Year ? "MM月dd日 HH:mm" : "yyyy年MM月dd日 HH:mm"
+        };
+        return then.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private void ShowSummary()
+    {
+        Step.ToolTip = Step.Text = "云盘已就绪";
+        lastSync = DateTimeOffset.Now;
+        UpdateSummary();
+    }
+
+    private void UpdateSummary()
+    {
+        summaryTimer.IsEnabled = Detail.IsVisible && lastSync.HasValue;
+        if (lastSync is not DateTimeOffset synced) return;
+        var time = RelativeTime(synced.ToLocalTime(), DateTimeOffset.Now);
+        var message = $"{time} 已同步 {itemCount} 项，上传了 {uploaded} 个文件，下载了 {downloads} 个文件";
+        if (Detail.Text != message) Detail.ToolTip = Detail.Text = message;
     }
 
     private void RefreshClick(object sender, RoutedEventArgs e) => startLogin();
@@ -243,7 +280,7 @@ public partial class MainWindow : Window
         LoginPage.Visibility = Visibility.Collapsed;
         SignOut.Visibility = Visibility.Visible;
         string id = drive!.AccountId;
-        uploaded = downloads = itemCount = recycled = 0;
+        uploaded = downloads = itemCount = 0;
         ChooseFolder(new SyncLocation(id, settingsHome));
     }
 
@@ -297,7 +334,15 @@ public partial class MainWindow : Window
         var activity = new Progress<string>(message =>
         {
             if (!Current()) return;
-            if (message.StartsWith("已下载 ", StringComparison.Ordinal)) downloads++;
+            if (message.StartsWith("已下载 ", StringComparison.Ordinal))
+            {
+                downloads++;
+                if (Status.Text == "已连接" && issues.Count == 0)
+                {
+                    ShowSummary();
+                    return;
+                }
+            }
             SetStep(message, $"本次运行已上传 {uploaded} 个，下载 {downloads} 个");
         });
         void Verifying(string message) => Dispatcher.InvokeAsync(() =>
@@ -338,12 +383,11 @@ public partial class MainWindow : Window
             {
                 if (!Current()) return;
                 uploaded += r.ToCloud;
-                recycled += r.Recycled;
                 if (r.FullScan) itemCount = r.Scanned;
                 if (r.FullScan || r.Issues.Count > 0) ShowIssues(r.Issues);
                 SetStatus(issues.Count > 0 ? "部分未同步" : "已连接", issues.Count > 0 ? Warning : Ok);
-                SetStep($"{DateTime.Now:HH:mm:ss}  ·  " + (issues.Count > 0 ? "有未同步项目" : "云盘已就绪"),
-                    $"上次全盘核对 {itemCount} 项  ·  上传 {uploaded} 个  ·  下载 {downloads} 个" + (recycled > 0 ? $"  ·  移入回收站 {recycled} 个" : ""));
+                if (issues.Count == 0) ShowSummary();
+                else SetStep("有未同步项目", $"上次全盘核对 {itemCount} 项，{issues.Count} 项未同步");
             });
             var retrying = new Progress<string>(s =>
             {
