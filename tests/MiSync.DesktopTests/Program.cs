@@ -75,9 +75,13 @@ internal sealed class DesktopTests : Application
 
     private sealed class EmptyCloud : ICloudDrive
     {
+        public int Listings;
         public string AccountId => "desktop-test";
-        public Task<IReadOnlyList<DriveItem>> ListAsync(string parentId, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<DriveItem>>([]);
+        public Task<IReadOnlyList<DriveItem>> ListAsync(string parentId, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Listings);
+            return Task.FromResult<IReadOnlyList<DriveItem>>([]);
+        }
         public Task<DriveItem> CreateFolderAsync(string parentId, string name, CancellationToken ct) => throw new NotSupportedException();
         public Task<DriveItem> UploadAsync(string parentId, string name, string filePath, DriveItem? existing, CancellationToken ct) => throw new NotSupportedException();
         public Task DownloadAsync(DriveItem item, Stream destination, CancellationToken ct) => throw new NotSupportedException();
@@ -176,6 +180,18 @@ internal sealed class DesktopTests : Application
         var summary = window.Detail.Text;
         Check(summary.EndsWith("秒前 已同步 0 项，上传了 0 个文件，下载了 0 个文件"), "Ready summary format");
         await Until(() => window.Detail.Text != summary && window.Detail.Text.Contains("秒前 已同步"));
+        var failures = Enumerable.Range(0, 10).Select(i => new MiSync.Core.Sync.SyncIssue($"test{i}", "保留本地项目")).ToArray();
+        typeof(MainWindow).GetMethod("ShowIssues", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, [failures]);
+        var beforeRetry = cloud.Listings;
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            var dialog = Windows.OfType<IssuesDialog>().Single();
+            Check(dialog.Files.Items.Count == 10 && dialog.Dismiss.IsVisible, "Retry dialog lists all issues");
+            ClickButton(dialog, "Retry");
+        }));
+        ClickButton(window, "Issues");
+        await Until(() => cloud.Listings > beforeRetry && !window.Issues.IsVisible && window.Step.Text == "云盘已就绪");
+        Check(window.Detail.Text.Contains("已同步"), "Retry requests a fresh scan and clears resolved issues");
         var width = window.FolderCard.ActualWidth;
         window.Width = 960;
         window.Height = 650;

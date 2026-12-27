@@ -89,6 +89,16 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
     private ExplorerDrive? mount;
     private bool changed;
     private readonly SemaphoreSlim gate = new(1, 1);
+    private Dictionary<string, string>? requestedUploads;
+
+    // The UI can authorize one full pass, only for the exact placeholders it displayed.
+    public void RetryIssues(IReadOnlyList<SyncIssue> issues)
+    {
+        var targets = new Dictionary<string, string>(Names);
+        foreach (var issue in issues)
+            if (issue.RetryIdentity is { Length: > 0 } id) targets[issue.RelativePath] = id;
+        Interlocked.Exchange(ref requestedUploads, targets);
+    }
     public string Root { get; }
     private ExplorerDrive Sidebar => mount ?? throw new InvalidOperationException("云盘尚未连接。");
     public string PathInExplorer => Sidebar.Path;
@@ -149,9 +159,10 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
         try
         {
             if (mount == null) throw new InvalidOperationException("云盘尚未连接。");
+            var retry = relativePaths == null ? Interlocked.Exchange(ref requestedUploads, null) : null;
             if (relativePaths == null && feed != null)
                 await feed.RefreshIndexAsync(cancellationToken).ConfigureAwait(false);
-            var pass = new IndexPass(this, progress, cancellationToken);
+            var pass = new IndexPass(this, progress, cancellationToken, retry);
             return await pass.ExecuteAsync(relativePaths).ConfigureAwait(false);
         }
         finally
@@ -206,7 +217,8 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
         }
     }
 
-    private sealed class IndexPass(MountedDrive owner, IProgress<SyncProgress>? progress, CancellationToken ct)
+    private sealed class IndexPass(MountedDrive owner, IProgress<SyncProgress>? progress, CancellationToken ct,
+        Dictionary<string, string>? retry)
     {
         private readonly List<SyncIssue> errors = [];
         private readonly HashSet<string> seen = new(StringComparer.Ordinal) { "0" };
@@ -337,6 +349,26 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                         }
                         if (item != null && folder != item.IsFolder)
                             throw new IOException("文件与文件夹同名，未覆盖。");
+                        if (item == null && !folder && info.Identity is { Length: > 0 } id)
+                        {
+                            if (info.IsPartial || retry?.GetValueOrDefault(path) != id)
+                            {
+                                errors.Add(new(path, info.IsPartial
+                                    ? "本地文件不完整，请先从原位置或回收站恢复。"
+                                    : "云端位置已变化。可尝试将本地文件重新上传到当前位置。")
+                                    { RetryIdentity = info.IsPartial ? null : id });
+                                continue;
+                            }
+                            var fresh = await owner.cloud.ListAsync(parentId, ct);
+                            if (fresh.Any(x => Names.Equals(x.Name, name)))
+                                throw new IOException("云端已有同名项目，未覆盖。");
+                            var current = Placeholders.Inspect(local);
+                            if (current.Identity != id || current.IsPartial)
+                                throw new IOException("本地文件已变化，请重新核对。");
+                            item = await PublishAsync(local, parentId, name, null, null);
+                            previous = item;
+                            info = Placeholders.Inspect(local);
+                        }
                         if (item == null && (info.IsPlaceholder || previous != null))
                             throw new IOException("云端位置已变化，已保留本地项目，未重新上传。");
                         if (info.IsPlaceholder && info.Identity != item?.Id)

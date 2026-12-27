@@ -465,9 +465,13 @@ public partial class MainWindow : Window
 
     private void IssuesClick(object sender, RoutedEventArgs e)
     {
-        var message = string.Join("\n\n", issues.Take(8).Select(x => $"{x.RelativePath}\n{x.Message}"));
-        if (issues.Count > 8) message += $"\n\n另有 {issues.Count - 8} 项。";
-        MessageBox.Show(this, message, "未同步的文件", MessageBoxButton.OK, MessageBoxImage.Information);
+        var snapshot = issues;
+        var session = mounted;
+        if (new IssuesDialog(this, snapshot).ShowDialog() != true || session == null ||
+            session != mounted || runner == null || !SyncNow.IsEnabled || closing) return;
+        session.RetryIssues(snapshot);
+        SetStep("正在尝试重新同步", "正在核对未同步的文件…");
+        runner.RequestFullSync();
     }
 
     private void ResetLogin()

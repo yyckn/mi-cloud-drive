@@ -11,7 +11,10 @@ public sealed record SyncResult(int Scanned, int ToCloud, int ToLocal, int Confl
     public int Recycled { get; init; }
     public bool FullScan { get; init; } = true;
 }
-public sealed record SyncIssue(string RelativePath, string Message);
+public sealed record SyncIssue(string RelativePath, string Message)
+{
+    internal string? RetryIdentity { get; init; }
+}
 
 public interface ISyncPass
 {

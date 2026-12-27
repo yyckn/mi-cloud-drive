@@ -86,8 +86,23 @@ internal static class MountedDriveTests
         store.Write(a.Id, Child, "cached");
         store.Write(a.Id, "failure.txt", "keep");
         store.Write(a.Id, "conflict.txt", "original");
+        store.Write(a.Id, "retry.txt", "recover");
         using var drive = new MountedDrive(sandbox, store, Console.WriteLine);
         drive.Connect();
+        Check(await drive.SyncAsync());
+        string original = Path.Combine(drive.Root, "A", "retry.txt");
+        string moved = Path.Combine(drive.Root, "B", "retry.txt");
+        await ReadFromExplorerAsync(original, "recover");
+        File.Move(original, moved); // Simulate a move missed by a previous client.
+        var stale = await drive.SyncAsync();
+        Require(stale.Issues.Count == 1 && store.Uploads == 0, "Orphan was silently uploaded");
+        drive.RetryIssues(stale.Issues);
+        Check(await drive.SyncAsync());
+        Check(await drive.SyncAsync());
+        Require(store.Uploads == 1 && store.Recycled == 0 && store.Read(a.Id, "retry.txt") == "recover" &&
+            store.Read(b.Id, "retry.txt") == "recover" && Placeholders.Inspect(moved).IsInSync,
+            "Explicit retry must restore destination once without recycling original");
+        Console.WriteLine("PASS explicit retry restores missed move and preserves old copy");
         var reports = Channel.CreateUnbounded<SyncResult>();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var runner = new SyncRunner(drive, drive.Root);

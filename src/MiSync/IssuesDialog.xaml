@@ -1,0 +1,39 @@
+<Window x:Class="MiSync.IssuesDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="未同步的文件" Width="510" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" UseLayoutRounding="True"
+        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="14"
+        Background="{DynamicResource ApplicationBackgroundBrush}"
+        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+        FocusManager.FocusedElement="{Binding ElementName=Dismiss}">
+    <StackPanel>
+        <StackPanel Margin="20,16">
+            <TextBlock Name="CountLabel" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12"/>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="250">
+                <ItemsControl Name="Files">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource SettingCard}" Padding="12,9" Margin="0,0,0,4">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding RelativePath}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding Message}" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+            <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0"
+                       Text="重试会重新核对云盘。对于云端位置已变化的完整文件，将尝试在当前目录补传，保留原位置的副本。"/>
+        </StackPanel>
+        <Border Padding="20,14" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Name="Dismiss" Content="关闭" MinWidth="88" Height="32" IsCancel="True" Margin="0,0,8,0"/>
+                <Button Name="Retry" Content="尝试重新同步" Height="32" Style="{DynamicResource AccentButtonStyle}"
+                        Click="RetryClick"/>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</Window>
