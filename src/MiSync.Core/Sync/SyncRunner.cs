@@ -9,6 +9,7 @@ internal interface IDeleteEvents
 {
     void OnRemoved(string? relative);
     void OnRestored(string? relative);
+    void OnRenamed(string? source, string? target);
 }
 
 /// <summary>Serializes manual sync, Windows file system notifications and remote polls.</summary>
@@ -107,7 +108,12 @@ public sealed class SyncRunner(ISyncPass engine, string localRoot)
         watcher.Created += (_, e) => { deletes?.OnRestored(e.Name); Changed(e.Name); };
         watcher.Changed += (_, e) => Changed(e.Name);
         watcher.Deleted += (_, e) => { deletes?.OnRemoved(e.Name); Changed(e.Name); };
-        watcher.Renamed += (_, e) => { deletes?.OnRestored(e.OldName); deletes?.OnRestored(e.Name); Changed(e.OldName); Changed(e.Name); };
+        watcher.Renamed += (_, e) =>
+        {
+            deletes?.OnRenamed(e.OldName, e.Name);
+            Changed(e.OldName);
+            Changed(e.Name);
+        };
         watcher.Error += (_, _) =>
         {
             lock (gate)

@@ -20,6 +20,7 @@ internal static class MountedDriveTests
         Directory.CreateDirectory(home);
         var cloud = new Store();
         await TestLocationAsync(home);
+        await MoveAsync(home);
         cloud.Write("0", Remote, "original");
         string? root = null;
         Guid sidebar;
@@ -72,6 +73,62 @@ internal static class MountedDriveTests
             var drives = Path.Combine(home, "Drives");
             if (Directory.Exists(drives)) Directory.Delete(drives);
             Directory.Delete(home);
+        }
+    }
+
+    private static async Task MoveAsync(string home)
+    {
+        string sandbox = Directory.CreateDirectory(Path.Combine(home, "moves")).FullName;
+        var store = new Store();
+        var a = await store.CreateFolderAsync("0", "A", default);
+        var b = await store.CreateFolderAsync("0", "B", default);
+        store.Write(a.Id, Remote, "online");
+        store.Write(a.Id, Child, "cached");
+        store.Write(a.Id, "failure.txt", "keep");
+        store.Write(a.Id, "conflict.txt", "original");
+        using var drive = new MountedDrive(sandbox, store, Console.WriteLine);
+        drive.Connect();
+        var reports = Channel.CreateUnbounded<SyncResult>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var runner = new SyncRunner(drive, drive.Root);
+        var running = runner.RunAsync(new Progress<SyncProgress>(),
+            new Reporter(result => reports.Writer.TryWrite(result)), new Progress<string>(), stop.Token);
+        try
+        {
+            Check(await reports.Reader.ReadAsync(stop.Token));
+            foreach (var name in new[] { Child, Remote })
+            {
+                string source = Path.Combine(drive.Root, "A", name);
+                string target = Path.Combine(drive.Root, "B", name);
+                if (name == Child) await ReadFromExplorerAsync(source, "cached");
+                else Require(Placeholders.Inspect(source).IsPartial, "Expected online-only source");
+                File.Move(source, target);
+                do { Check(await reports.Reader.ReadAsync(stop.Token)); }
+                while (Volatile.Read(ref store.Recycled) < (name == Child ? 1 : 2));
+                Check(await drive.SyncAsync());
+                Require(!File.Exists(source) && Placeholders.Inspect(target).IsInSync &&
+                    store.Read(b.Id, name) == (name == Child ? "cached" : "online") &&
+                    !(await store.ListAsync(a.Id, default)).Any(x => x.Name == name), "Move did not persist");
+            }
+            Console.WriteLine("PASS watcher moves cached and online-only files between folders");
+            store.FailUploads = true;
+            File.Move(Path.Combine(drive.Root, "A", "failure.txt"), Path.Combine(drive.Root, "B", "failure.txt"));
+            while (!(await reports.Reader.ReadAsync(stop.Token)).Issues.Any(x => x.Message == "Injected upload failure")) { }
+            Require(store.Recycled == 2 && store.Read(a.Id, "failure.txt") == "keep", "Failed upload lost source");
+            store.Write(b.Id, "conflict.txt", "other");
+            File.Move(Path.Combine(drive.Root, "A", "conflict.txt"), Path.Combine(drive.Root, "B", "conflict.txt"));
+            while (!(await reports.Reader.ReadAsync(stop.Token)).Issues.Any(x => x.RelativePath == Path.Combine("B", "conflict.txt"))) { }
+            Require(store.Recycled == 2 && store.Read(a.Id, "conflict.txt") == "original" &&
+                store.Read(b.Id, "conflict.txt") == "other", "Move overwrote conflicting file");
+            Console.WriteLine("PASS move retains originals on upload failure and destination conflict");
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await running; } catch (OperationCanceledException) { }
+            drive.Dispose();
+            CloudConnection.Unregister(drive.Root);
+            Directory.Delete(sandbox, true);
         }
     }
 
@@ -263,6 +320,7 @@ internal static class MountedDriveTests
         private readonly Dictionary<string, string> text = [];
         public string AccountId => "test-mount-only";
         public int Uploads, Downloads, Recycled;
+        public volatile bool FailUploads;
         public Task RecycleAsync(string parent, DriveItem expected, Func<bool> stillMissing, CancellationToken ct)
         {
             Require(stillMissing() && files[(parent, expected.Name)] == expected && !expected.IsFolder,
@@ -296,6 +354,7 @@ internal static class MountedDriveTests
             CancellationToken ct)
         {
             Require(existing == files.GetValueOrDefault((parentId, name)), "Wrong upload revision.");
+            if (FailUploads) throw new IOException("Injected upload failure");
             Uploads++;
             return Write(parentId, name, await File.ReadAllTextAsync(filePath, ct));
         }

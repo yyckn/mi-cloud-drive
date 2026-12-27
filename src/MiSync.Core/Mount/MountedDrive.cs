@@ -24,10 +24,28 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
     private sealed record Removal(Observed File, long At);
     private readonly ConcurrentDictionary<string, Observed> observed = new(Names);
     private readonly ConcurrentDictionary<string, Removal> pending = new(Names);
+    private sealed record Move(string Source, Observed File);
+    private readonly ConcurrentDictionary<string, Move> moves = new(Names);
+
+    void IDeleteEvents.OnRenamed(string? source, string? target)
+    {
+        var events = (IDeleteEvents)this;
+        if (source != null && target != null && cloud is IFileRecycler &&
+            !Names.Equals(source, target) && Path.GetFileName(source) == Path.GetFileName(target) &&
+            observed.TryRemove(source, out var original))
+        {
+            events.OnRestored(target);
+            moves[target] = new(source, original);
+            return;
+        }
+        events.OnRestored(source);
+        events.OnRestored(target);
+    }
 
     void IDeleteEvents.OnRemoved(string? relative)
     {
         if (relative == null || cloud is not IFileRecycler) return;
+        moves.TryRemove(relative, out _);
         if (observed.TryRemove(relative, out var file))
             pending[relative] = new(file, Environment.TickCount64);
         else if (!pending.IsEmpty)
@@ -42,8 +60,29 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
     {
         if (relative != null)
         {
+            moves.TryRemove(relative, out _);
             pending.TryRemove(relative, out _);
             observed.TryRemove(relative, out _);
+            // NTFS often reports cross-directory moves as Deleted + Created, not Renamed.
+            if (pending.IsEmpty) return;
+            foreach (var pair in pending)
+            {
+                if (Path.GetFileName(relative) != pair.Value.File.Item.Name) continue;
+                try
+                {
+                    var target = Path.Combine(Root, relative);
+                    if (Placeholders.Inspect(target).Identity != pair.Value.File.Item.Id) continue;
+                    if (((ICollection<KeyValuePair<string, Removal>>)pending).Remove(pair))
+                        moves[relative] = new(pair.Key, pair.Value.File);
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // An inaccessible target cannot safely be distinguished from a move.
+                    ((ICollection<KeyValuePair<string, Removal>>)pending).Remove(pair);
+                    return;
+                }
+            }
         }
     }
 
@@ -171,6 +210,8 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
     {
         private readonly List<SyncIssue> errors = [];
         private readonly HashSet<string> seen = new(StringComparer.Ordinal) { "0" };
+        // Keep suppressing the old placeholder for this pass even if the destination is visited first.
+        private readonly HashSet<string> moving = new(owner.moves.Values.Select(m => m.Source), Names);
         private int count, sent, conflicts, recycled;
         private long lastReport;
 
@@ -228,6 +269,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                     string local = Path.Combine(full, name);
                     var previous = owner.baseline.GetValueOrDefault(path);
                     var attributes = Attributes(local);
+                    if (attributes == null && moving.Contains(path)) continue;
                     if (attributes == null && owner.pending.TryGetValue(path, out var removal))
                     {
                         // A poll can race a replacement save. Wait for the watcher's settle interval.
@@ -285,6 +327,14 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                     {
                         var info = Placeholders.Inspect(local);
                         bool folder = attributes.Value.HasFlag(FileAttributes.Directory);
+                        if (!folder && owner.moves.TryGetValue(path, out var move))
+                        {
+                            if (item != null || info.Identity != move.File.Item.Id)
+                                throw new IOException("移动目标已存在或文件标识变化，未覆盖云端文件。");
+                            item = await MoveAsync(move, path, local, parentId);
+                            previous = item;
+                            info = Placeholders.Inspect(local);
+                        }
                         if (item != null && folder != item.IsFolder)
                             throw new IOException("文件与文件夹同名，未覆盖。");
                         if (item == null && (info.IsPlaceholder || previous != null))
@@ -348,6 +398,46 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
 
         private static bool EqualVersion(DriveItem a, DriveItem b) => a.Id == b.Id && a.Size == b.Size &&
             a.Sha1 != null && string.Equals(a.Sha1, b.Sha1, StringComparison.OrdinalIgnoreCase);
+
+        private async Task<DriveItem> MoveAsync(Move move, string path, string local, string parent)
+        {
+            var original = move.File.Item;
+            string source = Path.Combine(owner.Root, move.Source);
+            bool Current() => owner.moves.TryGetValue(path, out var current) && ReferenceEquals(current, move) &&
+                Directory.Exists(Path.GetDirectoryName(source)) && Attributes(source) == null;
+            if (!Current() || owner.baseline.GetValueOrDefault(move.Source) != original ||
+                parent == move.File.Parent || original.Size <= 0 || original.Size > 4L * 1024 * 1024 * 1024)
+                throw new IOException("原位置已变化或文件大小不支持移动，已保留云端原件。");
+            var before = await owner.cloud.ListAsync(move.File.Parent, ct);
+            if (!before.Any(x => EqualVersion(x, original) && x.Name == original.Name &&
+                    x.Revision == original.Revision && !x.IsFolder) ||
+                (await owner.cloud.ListAsync(parent, ct)).Any(x => Names.Equals(x.Name, original.Name)))
+                throw new IOException("云端原文件已变化或目标有同名项目，移动已暂停。");
+
+            // No atomic move in ICloudDrive. Never recycle until a distinct, verified copy is present.
+            Placeholders.HydrateForMove(local, original.Id);
+            if (!Current()) throw new IOException("移动已取消。");
+            var copy = await owner.cloud.UploadAsync(parent, original.Name, local, null, ct);
+            var matches = (await owner.cloud.ListAsync(parent, ct)).Where(x => Names.Equals(x.Name, original.Name)).ToArray();
+            if (!Current() || copy.Id == original.Id || copy.IsFolder || matches.Length != 1 ||
+                matches[0].IsFolder || !EqualVersion(matches[0], copy) || Placeholders.Inspect(local).Identity != original.Id)
+                throw new IOException("未能确认移动目标，已保留云端原件。");
+            Placeholders.MarkUploaded(local, copy);
+            owner.feed?.RememberItem(parent, copy);
+            owner.Remember(path, copy);
+            sent++;
+            bool Verified() => Current() && Placeholders.Inspect(local) is { IsInSync: true } state && state.Identity == copy.Id;
+            try
+            {
+                await ((IFileRecycler)owner.cloud).RecycleAsync(move.File.Parent, original, Verified, ct);
+                owner.baseline.Remove(move.Source);
+                owner.online.TryRemove(original.Id, out _);
+                owner.locations.TryRemove(original.Id, out _);
+                owner.changed = true;
+                return copy;
+            }
+            finally { ((ICollection<KeyValuePair<string, Move>>)owner.moves).Remove(new(path, move)); }
+        }
 
         private async Task<DriveItem> PublishAsync(string local, string parent, string name, DriveItem? item, DriveItem? previous)
         {

@@ -49,6 +49,14 @@ public static unsafe class Placeholders
         return Read(handle, out _);
     }
 
+    internal static void HydrateForMove(string path, string id)
+    {
+        using var handle = Open(path, GenericRead, FileShare.Read);
+        var state = Read(handle, out bool directory);
+        if (directory || state.Identity != id) throw new IOException("待移动的文件已变化。");
+        if (state.IsPartial) Check(CfHydratePlaceholder(handle, 0, -1, 0, 0), "读取待移动文件");
+    }
+
     // Windows marks the file UNPINNED. Consume the request once, even across restarts.
     internal static void Release(string path, DriveItem item, CancellationToken ct)
     {
@@ -243,6 +251,9 @@ public static unsafe class Placeholders
 
     [DllImport("cldapi.dll")]
     private static extern int CfGetPlaceholderInfo(SafeFileHandle handle, uint infoClass, byte* buffer, uint length, out uint returned);
+
+    [DllImport("cldapi.dll")]
+    private static extern int CfHydratePlaceholder(SafeFileHandle handle, long offset, long length, uint flags, nint overlapped);
 
     [DllImport("cldapi.dll")]
     private static extern int CfDehydratePlaceholder(SafeFileHandle handle, long offset, long length, uint flags, nint overlapped);
