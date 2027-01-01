@@ -95,6 +95,11 @@ internal sealed class DesktopTests : Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        if (e.Args.Length == 2 && e.Args[0] is "--measure" or "--capture")
+        {
+            await DesktopProbe.RunAsync(e.Args[0], e.Args[1]);
+            return;
+        }
         int logins = 0, opens = 0;
         var fixture = Path.Combine(Path.GetTempPath(), "MiSync-Startup-" + Guid.NewGuid());
         Directory.CreateDirectory(fixture);

@@ -1,6 +1,12 @@
 using MiSync.Tests;
 using MiSync.Core.Cloud;
 
+if (args is ["--measure", var count])
+{
+    await SyncProbe.RunAsync(int.Parse(count));
+    return;
+}
+
 if (args is ["--check-sidebar"])
 {
     SidebarCheck.Run();
