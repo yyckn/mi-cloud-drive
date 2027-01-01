@@ -14,6 +14,7 @@ public partial class MainWindow
     private Forms.NotifyIcon? tray;
     private ContextMenu? trayMenu;
     private ExitDialog? exitDialog;
+    private IssuesDialog? issuesDialog;
     private bool allowClose;
 
     private void CreateTray()
@@ -29,6 +30,7 @@ public partial class MainWindow
     private void TrayClick(object? sender, Forms.MouseEventArgs e)
     {
         if (closing) return;
+        if (issuesDialog != null) { issuesDialog.Activate(); return; }
         if (exitDialog != null) { exitDialog.Activate(); return; }
         if (e.Button == Forms.MouseButtons.Left)
         {
@@ -74,7 +76,7 @@ public partial class MainWindow
 
     private void HideToTray()
     {
-        if (closing || exitDialog != null || tray == null) return;
+        if (closing || exitDialog != null || issuesDialog != null || tray == null) return;
         CloseTrayMenu();
         Hide();
     }
@@ -82,12 +84,13 @@ public partial class MainWindow
     internal void RestoreWindow()
     {
         if (closing) return;
+        if (issuesDialog != null) { issuesDialog.Activate(); return; }
         if (exitDialog != null) { exitDialog.Activate(); return; }
         CloseTrayMenu();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         if (!IsVisible) Show();
         Activate();
-        if (interrupted != null && drive == null && login == null && Qr.Source == null)
+        if ((loginWhenShown || interrupted != null) && drive == null && login == null && Qr.Source == null)
             startLogin();
     }
 
@@ -102,6 +105,7 @@ public partial class MainWindow
     private async void ExitClick(object sender, RoutedEventArgs e)
     {
         if (closing) return;
+        if (issuesDialog != null) { issuesDialog.Activate(); return; }
         if (exitDialog != null) { exitDialog.Activate(); return; }
         CloseTrayMenu();
         exitDialog = new ExitDialog(this, drive != null);
@@ -146,6 +150,8 @@ public partial class MainWindow
 
     protected override void OnClosed(EventArgs e)
     {
+        summaryTimer.Stop();
+        Qr.Source = null;
         ReleaseTray();
         (drive as IDisposable)?.Dispose();
         base.OnClosed(e);

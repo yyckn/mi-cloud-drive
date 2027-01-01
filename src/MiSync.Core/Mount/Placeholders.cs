@@ -23,6 +23,7 @@ public static unsafe class Placeholders
     private const uint ReadAttributes = 0x80, GenericRead = 0x80000000, GenericWrite = 0x40000000;
     private const uint OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000;
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    internal const int BatchLimit = 64;
 
     public static void Create(string directory, DriveItem item)
     {
@@ -47,6 +48,50 @@ public static unsafe class Placeholders
     {
         using var handle = Open(fullPath, ReadAttributes, FileShare.ReadWrite | FileShare.Delete);
         return Read(handle, out _);
+    }
+
+    // A bounded batch avoids an interop call per file. Pin two contiguous arrays only
+    // for the duration of CfCreatePlaceholders; no pointers survive this synchronous call.
+    internal static int[] CreateFiles(string directory, List<DriveItem> batch)
+    {
+        // Keep a stable bounded snapshot while working with native pointers.
+        var files = batch.ToArray();
+        if (files.Length is < 1 or > BatchLimit) throw new ArgumentOutOfRangeException(nameof(files));
+        int chars = 0, bytes = 0;
+        foreach (var item in files)
+        {
+            if (item.IsFolder) throw new ArgumentException("仅支持批量创建文件。");
+            chars += item.Name.Length + 1;
+            bytes += ValidateLength(item);
+        }
+        var names = new char[chars];
+        var ids = new byte[bytes];
+        var results = new int[files.Length];
+        var info = stackalloc CreateInfo[files.Length];
+        fixed (char* fileNames = names)
+        fixed (byte* identities = ids)
+        {
+            int n = 0, b = 0;
+            for (int i = 0; i < files.Length; i++)
+            {
+                var item = files[i];
+                item.Name.CopyTo(0, names, n, item.Name.Length);
+                int length = Utf8.GetBytes(item.Id, 0, item.Id.Length, ids, b);
+                info[i] = new CreateInfo
+                {
+                    Name = fileNames + n, Identity = identities + b, IdentityLength = (uint)length,
+                    Metadata = Metadata(item, create: true), Flags = CreateMarkInSync, Result = -1
+                };
+                n += item.Name.Length + 1;
+                b += length;
+            }
+            // No SUPERSEDE, no STOP_ON_ERROR. An existing file wins; inspect every result
+            // even when the aggregate HRESULT indicates failure.
+            int hr = CfCreatePlaceholders(directory, info, (uint)files.Length, 0, out uint processed);
+            for (int i = 0; i < files.Length; i++)
+                results[i] = i < processed ? info[i].Result : hr < 0 ? hr : -1;
+        }
+        return results;
     }
 
     // One handle for both the reparse check and identity. Only the two "not found"
@@ -150,14 +195,22 @@ public static unsafe class Placeholders
 
     private static byte[] Validate(DriveItem item, string? path = null)
     {
+        ValidateLength(item, path);
+        return Utf8.GetBytes(item.Id);
+    }
+
+    internal static int ValidateLength(DriveItem item, string? path = null)
+    {
         string name = item.Name;
         Sync.SyncPath.ValidateName(name);
         if (path != null && !string.Equals(Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("云端名称与本地名称不匹配。");
-        if (string.IsNullOrWhiteSpace(item.Id) || Utf8.GetByteCount(item.Id) > MaxIdentity ||
-            (!item.IsFolder && item.Size < 0))
+        if (item.Modified is { } stamp && stamp.UtcDateTime.Year < 1601)
+            throw new InvalidDataException("云端时间无法用于 Windows 文件。");
+        int length = string.IsNullOrWhiteSpace(item.Id) ? 0 : Utf8.GetByteCount(item.Id);
+        if (length is 0 or > MaxIdentity || (!item.IsFolder && item.Size < 0))
             throw new InvalidDataException("云端标识或文件大小无效。");
-        return Utf8.GetBytes(item.Id);
+        return length;
     }
 
     private static FsMetadata Metadata(DriveItem item, bool create)

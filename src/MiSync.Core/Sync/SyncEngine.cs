@@ -5,23 +5,6 @@ using MiSync.Core.Cloud;
 
 namespace MiSync.Core.Sync;
 
-public sealed record SyncProgress(int Scanned, int ToCloud, int ToLocal, int Conflicts, string RelativePath);
-public sealed record SyncResult(int Scanned, int ToCloud, int ToLocal, int Conflicts, IReadOnlyList<SyncIssue> Issues)
-{
-    public int Recycled { get; init; }
-    public bool FullScan { get; init; } = true;
-}
-public sealed record SyncIssue(string RelativePath, string Message)
-{
-    internal string? RetryIdentity { get; init; }
-}
-
-public interface ISyncPass
-{
-    Task<SyncResult> SyncAsync(IEnumerable<string>? relativePaths = null,
-        IProgress<SyncProgress>? progress = null, CancellationToken cancellationToken = default);
-}
-
 /// <summary>One pair of roots and one account. All passes run off the UI thread and are serialized.</summary>
 public sealed partial class SyncEngine : ISyncPass
 {

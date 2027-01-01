@@ -11,6 +11,7 @@ internal static class RunnerTests
 
     public static async Task RunAsync()
     {
+        IssueSnapshots();
         await WatchAndManualAsync();
         await RetryAsync();
         await FatalAsync(new CloudLoginRequiredException());
@@ -22,6 +23,19 @@ internal static class RunnerTests
         if (!condition) throw new InvalidOperationException(message);
     }
 
+    private static void IssueSnapshots()
+    {
+        SyncIssue a = new(@"Folder\a", "old"), b = new("b", "unrelated");
+        SyncIssue changed = new(@"folder\a", "new");
+        var next = SyncRunner.MergeIssues([a, b], [changed], [@"folder\a"]);
+        Require(next.Count == 2 && next.Contains(changed) && next.Contains(b), "Incremental issue replaced unrelated issue");
+        var blocked = SyncRunner.MergeIssues(next, [new("Folder", "access")], [@"folder\a"]);
+        Require(blocked.Count == 3 && blocked.Contains(changed), "Parent error cleared an unexamined child");
+        var resolved = SyncRunner.MergeIssues(blocked, [], ["FOLDER"]);
+        Require(resolved.Count == 1 && resolved.Contains(b) && next.Count == 2, "Retry snapshot mutated or retained resolved paths");
+        Require(SyncRunner.MergeIssues(resolved, [], null).Count == 0, "Full scan retained stale issues");
+    }
+
     private static async Task WatchAndManualAsync()
     {
         await using var test = new Session();
@@ -30,7 +44,7 @@ internal static class RunnerTests
         test.Cloud.Pause = release.Task;
         test.Start();
         await test.Cloud.Started.Task.WaitAsync(Timeout);
-        for (int i = 0; i < 10; i++) test.Runner.RequestFullSync();
+        Parallel.For(0, 10_000, _ => test.Runner.RequestFullSync());
         release.SetResult();
         var first = await test.Completed.NextAsync();
         var second = await test.Completed.NextAsync();

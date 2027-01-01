@@ -2,13 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
-using System.Linq;
 using System.Net.Http;
 using System.Diagnostics;
 using MiSync.Core.Mount;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Input;
 using Shape = System.Windows.Shapes.Shape;
 using System.Windows.Media.Imaging;
 using MiSync.Core.Cloud;
@@ -25,9 +25,11 @@ public partial class MainWindow : Window
     private SyncRunner? runner;
     private Task? active;
     private bool closing;
+    private bool loginWhenShown;
+    private string? statusBrush;
     private (string Account, string Parent)? interrupted;
     private IReadOnlyList<SyncIssue> issues = [];
-    private readonly System.Windows.Threading.DispatcherTimer summaryTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly System.Windows.Threading.DispatcherTimer summaryTimer = new();
     private DateTimeOffset? lastSync;
     private int uploaded;
     private int downloads;
@@ -95,8 +97,13 @@ public partial class MainWindow : Window
 
     private void SetStatus(string text, string brushKey = "TextFillColorTertiaryBrush")
     {
+        if (statusBrush != brushKey)
+        {
+            statusBrush = brushKey;
+            StatusDot.SetResourceReference(Shape.FillProperty, brushKey);
+        }
+        if (Status.Text == text) return;
         Status.Text = text;
-        StatusDot.SetResourceReference(Shape.FillProperty, brushKey);
         if (tray != null) tray.Text = Title + " · " + text;
     }
 
@@ -132,11 +139,39 @@ public partial class MainWindow : Window
 
     private void UpdateSummary()
     {
-        summaryTimer.IsEnabled = Detail.IsVisible && lastSync.HasValue;
-        if (lastSync is not DateTimeOffset synced) return;
-        var time = RelativeTime(synced.ToLocalTime(), DateTimeOffset.Now);
+        summaryTimer.Stop();
+        if (closing || !Detail.IsVisible || lastSync is not DateTimeOffset synced) return;
+        var now = DateTimeOffset.Now;
+        var time = RelativeTime(synced.ToLocalTime(), now);
         var message = $"{time} 已同步 {itemCount} 项，上传了 {uploaded} 个文件，下载了 {downloads} 个文件";
         if (Detail.Text != message) Detail.ToolTip = Detail.Text = message;
+        summaryTimer.Interval = NextSummaryUpdate(synced, now);
+        summaryTimer.Start();
+    }
+
+    internal static TimeSpan NextSummaryUpdate(DateTimeOffset then, DateTimeOffset now)
+    {
+        var elapsed = now - then;
+        if (elapsed < TimeSpan.Zero) return TimeSpan.FromSeconds(1);
+        if (elapsed.TotalHours >= 1) return now.Date.AddDays(1) - now.DateTime;
+        long unit = elapsed.TotalMinutes < 1 ? TimeSpan.TicksPerSecond : TimeSpan.TicksPerMinute;
+        // Round up, not down, to avoid a spin on the previous second.
+        return TimeSpan.FromMilliseconds(Math.Ceiling((unit - elapsed.Ticks % unit) / (double)TimeSpan.TicksPerMillisecond));
+    }
+
+    private void HandleShortcut(object sender, KeyEventArgs e)
+    {
+        if (closing || switching || issuesDialog != null || exitDialog != null) return;
+        if (e.Key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            if (SyncNow.IsVisible && SyncNow.IsEnabled) runner?.RequestFullSync();
+            else if (Refresh.IsVisible && Refresh.IsEnabled && !e.IsRepeat) startLogin();
+            else return;
+        }
+        else if (e.Key == Key.O && Keyboard.Modifiers == ModifierKeys.Control &&
+            OpenDrive.IsVisible && OpenDrive.IsEnabled && !e.IsRepeat) openCloudFolder();
+        else return;
+        e.Handled = true;
     }
 
     private void RefreshClick(object sender, RoutedEventArgs e) => startLogin();
@@ -169,6 +204,7 @@ public partial class MainWindow : Window
 
     private async void BeginLoginCore(bool scanAgain)
     {
+        loginWhenShown = false;
         login?.Cancel();
         using var request = new CancellationTokenSource();
         login = request;
@@ -184,6 +220,15 @@ public partial class MainWindow : Window
             QrMessage.Text = "正在检查登录状态…";
             var previous = scanAgain ? null : await RestoreWithRetryAsync(request.Token);
             if (closing || login != request) { previous?.Dispose(); return; }
+            // A startup in the notification area may restore an existing session, but
+            // requesting a new QR code while nobody can see it just wastes a poll.
+            if (previous == null && !IsVisible)
+            {
+                loginWhenShown = true;
+                QrLoading.Visibility = Visibility.Collapsed;
+                Refresh.IsEnabled = true;
+                return;
+            }
             RefreshText.Text = "刷新二维码";
             ScanAgain.Visibility = Visibility.Collapsed;
             QrMessage.Text = "正在获取二维码…";
@@ -277,11 +322,11 @@ public partial class MainWindow : Window
     {
         drive = signedIn;
         Qr.Source = null;
+        QrLoading.Visibility = Visibility.Collapsed;
         LoginPage.Visibility = Visibility.Collapsed;
         SignOut.Visibility = Visibility.Visible;
-        string id = drive!.AccountId;
         uploaded = downloads = itemCount = 0;
-        ChooseFolder(new SyncLocation(id, settingsHome));
+        ChooseFolder(new SyncLocation(signedIn.AccountId, settingsHome));
     }
 
     private void StartMount(string? fallback = null)
@@ -307,7 +352,7 @@ public partial class MainWindow : Window
         try
         {
             var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-            Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, Arguments = mounted.ShellPath });
+            using var shell = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, Arguments = mounted.ShellPath });
         }
         catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException)
         {
@@ -373,7 +418,7 @@ public partial class MainWindow : Window
             mounted = session;
             StartStop.IsEnabled = OpenDrive.IsEnabled = SyncNow.IsEnabled = true;
             SetStatus("已连接", Ok);
-            SetStep("正在读取云端目录", "只读取文件信息，首次加载可能需要一点时间。");
+            SetStep("正在读取云端目录", "仅加载文件信息，打开时按需下载。");
             runner = new SyncRunner(session, session.Root);
             var progress = new Progress<SyncProgress>(p =>
             {
@@ -384,7 +429,7 @@ public partial class MainWindow : Window
                 if (!Current()) return;
                 uploaded += r.ToCloud;
                 if (r.FullScan) itemCount = r.Scanned;
-                if (r.FullScan || r.Issues.Count > 0) ShowIssues(r.Issues);
+                if (issues.Count != 0 || r.Issues.Count != 0) ShowIssues(r.Issues);
                 SetStatus(issues.Count > 0 ? "部分未同步" : "已连接", issues.Count > 0 ? Warning : Ok);
                 if (issues.Count == 0) ShowSummary();
                 else SetStep("有未同步项目", $"上次全盘核对 {itemCount} 项，{issues.Count} 项未同步");
@@ -467,8 +512,14 @@ public partial class MainWindow : Window
     {
         var snapshot = issues;
         var session = mounted;
-        if (new IssuesDialog(this, snapshot).ShowDialog() != true || session == null ||
-            session != mounted || runner == null || !SyncNow.IsEnabled || closing) return;
+        if (issuesDialog != null || closing) return;
+        issuesDialog = new IssuesDialog(this, snapshot);
+        try
+        {
+            if (issuesDialog.ShowDialog() != true || session == null ||
+                session != mounted || runner == null || !SyncNow.IsEnabled || closing) return;
+        }
+        finally { issuesDialog = null; }
         session.RetryIssues(snapshot);
         SetStep("正在尝试重新同步", "正在核对未同步的文件…");
         runner.RequestFullSync();

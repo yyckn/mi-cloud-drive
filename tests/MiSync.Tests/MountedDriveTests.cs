@@ -21,6 +21,7 @@ internal static class MountedDriveTests
         var cloud = new Store();
         await TestLocationAsync(home);
         await MoveAsync(home);
+        await AmbiguousChangesAsync(home);
         cloud.Write("0", Remote, "original");
         string? root = null;
         Guid sidebar;
@@ -73,6 +74,81 @@ internal static class MountedDriveTests
             var drives = Path.Combine(home, "Drives");
             if (Directory.Exists(drives)) Directory.Delete(drives);
             Directory.Delete(home);
+        }
+    }
+
+    private static async Task AmbiguousChangesAsync(string home)
+    {
+        string sandbox = Directory.CreateDirectory(Path.Combine(home, "ambiguous")).FullName;
+        var store = new Store();
+        var first = store.Write("0", Remote, "same content");
+        store.Write("0", Child, "other");
+        var destination = await store.CreateFolderAsync("0", "target", default);
+        using var drive = new MountedDrive(sandbox, store, Console.WriteLine);
+        drive.Connect();
+        try
+        {
+            var changes = (IDeleteEvents)drive;
+            Check(await drive.SyncAsync());
+            string oldPath = Path.Combine(drive.Root, Remote);
+            string otherPath = Path.Combine(drive.Root, Child);
+            Require(Placeholders.Inspect(oldPath).Identity == first.Id, "Initial batch identity");
+            File.Delete(oldPath);
+            changes.OnRemoved(Remote);
+            changes.OnWatcherReset(); // A missing Created after a watcher error is NOT a confirmed delete.
+            Check(await drive.SyncAsync());
+            Require(File.Exists(oldPath) && store.Recycled == 0, "Watcher overflow recycled a file");
+
+            var renamed = Path.Combine("target", "other.bin");
+            File.Move(oldPath, Path.Combine(drive.Root, renamed));
+            changes.OnRemoved(Remote);
+            changes.OnRestored(renamed);
+            var orphans = await drive.SyncAsync();
+            Require(orphans.Issues.Count == 1 && orphans.Issues[0].RetryIdentity == null &&
+                store.Recycled == 0 && store.Uploads == 0 && File.Exists(oldPath),
+                "Rename of a partial placeholder removed the original");
+            drive.RetryIssues(orphans.Issues);
+            Require((await drive.SyncAsync()).Issues.Count == 1 && store.Uploads == 0,
+                "Retry uploaded an incomplete file");
+            File.Delete(Path.Combine(drive.Root, renamed));
+
+            var moved = Path.Combine("target", Child);
+            File.Move(otherPath, Path.Combine(drive.Root, moved));
+            changes.OnRestored(moved); // Reverse order must be paired before recycling.
+            changes.OnRemoved(Child);
+            Check(await drive.SyncAsync());
+            Require(store.Recycled == 1 && store.Uploads == 1 && store.Read(destination.Id, Child) == "other",
+                "Reverse order move lost content");
+            Console.WriteLine("PASS watcher overflow, partial orphan, renamed destination and reverse event order");
+
+            // A local file appears in the middle of the batch after directory enumeration.
+            string conflictPath = Path.Combine(drive.Root, "conflict.bin");
+            File.WriteAllText(conflictPath, "never overwrite");
+            var files = new List<DriveItem>
+            {
+                first with { Id = "before", Name = "before.bin" },
+                first with { Id = "existing", Name = "conflict.bin" },
+                first with { Id = "after", Name = "尾部.bin" }
+            };
+            var hr = Placeholders.CreateFiles(drive.Root, files);
+            Require(hr[0] >= 0 && hr[1] < 0 && hr[2] >= 0 &&
+                Placeholders.Inspect(Path.Combine(drive.Root, "before.bin")).Identity == "before" &&
+                Placeholders.Inspect(Path.Combine(drive.Root, "尾部.bin")).Identity == "after" &&
+                File.ReadAllText(conflictPath) == "never overwrite" && !Placeholders.Inspect(conflictPath).IsPlaceholder,
+                "Batch overwrote a local file, stopped early or mismatched results");
+            try
+            {
+                Placeholders.CreateFiles(drive.Root, [first with { Name = @"..\outside.bin" }]);
+                throw new Exception("Native batch accepted an unsafe name");
+            }
+            catch (InvalidDataException) { }
+            Console.WriteLine("PASS Cloud Files batch preserves concurrent local creation and rejects invalid names");
+        }
+        finally
+        {
+            drive.Dispose();
+            CloudConnection.Unregister(drive.Root);
+            Directory.Delete(sandbox, true);
         }
     }
 

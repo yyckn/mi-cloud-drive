@@ -7,6 +7,7 @@ namespace MiSync.Core.Sync;
 
 internal interface IDeleteEvents
 {
+    void OnWatcherReset();
     void OnRemoved(string? relative);
     void OnRestored(string? relative);
     void OnRenamed(string? source, string? target);
@@ -34,6 +35,7 @@ public sealed class SyncRunner(ISyncPass engine, string localRoot)
     {
         lock (gate)
         {
+            if (manual) return;
             manual = true;
             paths.Clear();
         }
@@ -50,6 +52,7 @@ public sealed class SyncRunner(ISyncPass engine, string localRoot)
         {
             long nextPoll = Environment.TickCount64;
             int failures = 0;
+            IReadOnlyList<SyncIssue> outstanding = [];
             while (true)
             {
                 var batch = await WaitForWorkAsync(nextPoll, failures > 0, ct);
@@ -77,15 +80,45 @@ public sealed class SyncRunner(ISyncPass engine, string localRoot)
 
                 failures = 0;
                 if (batch.Paths == null) nextPoll = Environment.TickCount64 + PollMs;
-                completed.Report(result with { FullScan = batch.Paths == null });
+                outstanding = MergeIssues(outstanding, result.Issues, batch.Paths);
+                completed.Report(result with { FullScan = batch.Paths == null, Issues = outstanding });
             }
         }
         finally
         {
             watcher?.Dispose();
+            (engine as IDeleteEvents)?.OnWatcherReset();
             Volatile.Write(ref running, 0);
         }
     }, ct);
+
+    // A successful incremental pass clears only the paths it examined, not unrelated
+    // errors. Keep the previous snapshot immutable while a retry dialog is open.
+    internal static IReadOnlyList<SyncIssue> MergeIssues(IReadOnlyList<SyncIssue> previous,
+        IReadOnlyList<SyncIssue> current, string[]? paths)
+    {
+        if (paths == null || previous.Count == 0) return current;
+        var checkedPaths = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+        var failed = new HashSet<string>(current.Select(x => x.RelativePath), StringComparer.OrdinalIgnoreCase);
+        var next = new List<SyncIssue>(previous.Count);
+        foreach (var issue in previous)
+        {
+            string path = issue.RelativePath;
+            if (failed.Contains(path)) continue;
+            // Failure on an ancestor prevents its descendants from being rechecked.
+            bool keep = !checkedPaths.Contains(path);
+            for (int end = path.LastIndexOf('\\'); end > 0; end = path.LastIndexOf('\\', end - 1))
+            {
+                string parent = path.Substring(0, end);
+                if (failed.Contains(parent)) { keep = true; break; }
+                if (checkedPaths.Contains(parent)) keep = false;
+            }
+            if (keep) next.Add(issue);
+        }
+        if (next.Count == previous.Count && current.Count == 0) return previous;
+        next.AddRange(current);
+        return next;
+    }
 
     private static bool IsTransient(Exception error) => error switch
     {
@@ -116,6 +149,7 @@ public sealed class SyncRunner(ISyncPass engine, string localRoot)
         };
         watcher.Error += (_, _) =>
         {
+            deletes?.OnWatcherReset();
             lock (gate)
             {
                 overflow = resetWatcher = true;
@@ -149,8 +183,12 @@ public sealed class SyncRunner(ISyncPass engine, string localRoot)
             else
             {
                 lastChange = Environment.TickCount64;
-                if (paths.Count == 0) firstChange = lastChange;
+                bool first = paths.Count == 0;
                 paths.Add(path!);
+                // The waiter rechecks lastChange at its deadline. Later events can
+                // extend that deadline but cannot make it earlier.
+                if (!first) return;
+                firstChange = lastChange;
             }
         }
         wake.Writer.TryWrite(0);

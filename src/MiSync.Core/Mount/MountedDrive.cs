@@ -8,7 +8,7 @@ using MiSync.Core.Sync;
 namespace MiSync.Core.Mount;
 
 /// <summary>A single account's Windows sync root. The Explorer navigation item points at this directory.</summary>
-public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
+public sealed partial class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private readonly ICloudDrive cloud;
@@ -19,73 +19,6 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
     private sealed record OnlineEntry(string Path, DriveItem Item);
     private readonly ConcurrentDictionary<string, OnlineEntry> online = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DriveItem> baseline = new(Names);
-    // Only entries actually observed in this connection can produce a delete.
-    // Missing items on startup, watcher overflow and renames are never proof of a delete.
-    private sealed record Observed(string Parent, DriveItem Item);
-    private sealed record Removal(Observed File, long At);
-    private readonly ConcurrentDictionary<string, Observed> observed = new(Names);
-    private readonly ConcurrentDictionary<string, Removal> pending = new(Names);
-    private sealed record Move(string Source, Observed File);
-    private readonly ConcurrentDictionary<string, Move> moves = new(Names);
-
-    void IDeleteEvents.OnRenamed(string? source, string? target)
-    {
-        var events = (IDeleteEvents)this;
-        if (source != null && target != null && cloud is IFileRecycler &&
-            !Names.Equals(source, target) && Path.GetFileName(source) == Path.GetFileName(target) &&
-            observed.TryRemove(source, out var original))
-        {
-            events.OnRestored(target);
-            moves[target] = new(source, original);
-            return;
-        }
-        events.OnRestored(source);
-        events.OnRestored(target);
-    }
-
-    void IDeleteEvents.OnRemoved(string? relative)
-    {
-        if (relative == null || cloud is not IFileRecycler) return;
-        moves.TryRemove(relative, out _);
-        if (observed.TryRemove(relative, out var file))
-            pending[relative] = new(file, Environment.TickCount64);
-        else if (!pending.IsEmpty)
-        {
-            string prefix = relative + Path.DirectorySeparatorChar;
-            foreach (var child in pending.Keys)
-                if (child.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) pending.TryRemove(child, out _);
-        }
-    }
-
-    void IDeleteEvents.OnRestored(string? relative)
-    {
-        if (relative != null)
-        {
-            moves.TryRemove(relative, out _);
-            pending.TryRemove(relative, out _);
-            observed.TryRemove(relative, out _);
-            // NTFS often reports cross-directory moves as Deleted + Created, not Renamed.
-            if (pending.IsEmpty) return;
-            foreach (var pair in pending)
-            {
-                if (Path.GetFileName(relative) != pair.Value.File.Item.Name) continue;
-                try
-                {
-                    var target = Path.Combine(Root, relative);
-                    if (Placeholders.Inspect(target).Identity != pair.Value.File.Item.Id) continue;
-                    if (((ICollection<KeyValuePair<string, Removal>>)pending).Remove(pair))
-                        moves[relative] = new(pair.Key, pair.Value.File);
-                    return;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // An inaccessible target cannot safely be distinguished from a move.
-                    ((ICollection<KeyValuePair<string, Removal>>)pending).Remove(pair);
-                    return;
-                }
-            }
-        }
-    }
 
     private ExplorerDrive? mount;
     private bool changed;
@@ -162,6 +95,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
             var retry = relativePaths == null ? Interlocked.Exchange(ref requestedUploads, null) : null;
             if (relativePaths == null && feed != null)
                 await feed.RefreshIndexAsync(cancellationToken).ConfigureAwait(false);
+            ResolveCreations(cancellationToken);
             var pass = new IndexPass(this, progress, cancellationToken, retry);
             return await pass.ExecuteAsync(relativePaths).ConfigureAwait(false);
         }
@@ -189,8 +123,12 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
         }
     }
 
-    private void Remember(string path, DriveItem item)
+    private void Remember(string path, DriveItem item, string? parent = null)
     {
+        if (parent != null && !item.IsFolder && item.Sha1 is { Length: 40 } && cloud is IFileRecycler &&
+            (!observed.TryGetValue(path, out var observation) ||
+             observation.Parent != parent || observation.Item != item))
+            observed[path] = new(parent, item);
         if (!online.TryGetValue(item.Id, out var entry) || entry.Item != item || entry.Path != path)
             online[item.Id] = new(path, item);
         if (baseline.GetValueOrDefault(path) == item) return;
@@ -225,6 +163,30 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
             return new(count, sent, 0, conflicts, errors) { Recycled = recycled };
         }
 
+        private void Report(string path)
+        {
+            count++;
+            if (progress == null || Environment.TickCount64 - lastReport <= 160) return;
+            progress.Report(new(count, sent, 0, conflicts, path));
+            lastReport = Environment.TickCount64;
+        }
+
+        private void CreateFiles(string full, string relative, string parentId, List<DriveItem> pending)
+        {
+            ct.ThrowIfCancellationRequested();
+            // Only publish successfully created entries. A concurrent Explorer open
+            // may retry while the call is in flight, but can never resolve to a failed entry.
+            var results = Placeholders.CreateFiles(full, pending);
+            for (int i = 0; i < pending.Count; i++)
+            {
+                var file = pending[i];
+                string path = Path.Combine(relative, file.Name);
+                if (results[i] >= 0) owner.Remember(path, file, parentId);
+                else errors.Add(new(path, $"未创建占位文件，已保留现有内容（0x{results[i]:X8}）。"));
+            }
+            pending.Clear();
+        }
+
         private async Task VisitAsync(string parentId, string relative, PathSelection? selection)
         {
             ct.ThrowIfCancellationRequested();
@@ -234,6 +196,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
             var children = list as FolderSnapshot ?? new FolderSnapshot(list);
             HashSet<string>? ambiguous = null;
             IEnumerable<string> names;
+            List<DriveItem>? batch = null;
             if (selection == null)
             {
                 var all = new HashSet<string>(Names);
@@ -243,8 +206,18 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                     string localName = Path.GetFileName(path);
                     if (!all.Add(localName)) (ambiguous ??= new(Names)).Add(localName);
                 }
-                all.UnionWith(children.Names);
-                names = all;
+                if (all.Count == 0 && children.Count > 1)
+                {
+                    // Only the first population of a blank directory skips the per-file
+                    // open. A concurrent creation cannot be overwritten by our batch.
+                    names = children.Names;
+                    batch = new(Placeholders.BatchLimit);
+                }
+                else
+                {
+                    all.UnionWith(children.Names);
+                    names = all;
+                }
             }
             else names = selection.Children.Keys;
 
@@ -262,8 +235,17 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                     var item = children.Find(name);
                     if (item != null && (string.IsNullOrWhiteSpace(item.Id) || item.Id == "0"))
                         throw new InvalidDataException("云盘返回的项目标识无效。");
-                    string local = Path.Combine(full, name);
                     var previous = owner.baseline.GetValueOrDefault(path);
+                    if (batch != null && previous == null && item is { IsFolder: false, Sha1.Length: 40 } &&
+                        !moving.Contains(path) && !owner.pending.ContainsKey(path) && !owner.moves.ContainsKey(path))
+                    {
+                        Placeholders.ValidateLength(item);
+                        Report(path);
+                        batch.Add(item);
+                        if (batch.Count == Placeholders.BatchLimit) CreateFiles(full, relative, parentId, batch);
+                        continue;
+                    }
+                    string local = Path.Combine(full, name);
                     var info = Placeholders.InspectIfPresent(local, out bool folder);
                     if (info == null && moving.Contains(path)) continue;
                     if (info == null && owner.pending.TryGetValue(path, out var removal))
@@ -272,8 +254,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                         long remaining = 400 - (Environment.TickCount64 - removal.At);
                         if (remaining > 0) await Task.Delay((int)remaining, ct);
                         var expected = removal.File.Item;
-                        bool Missing() => owner.pending.TryGetValue(path, out var request) &&
-                            ReferenceEquals(request, removal) && Directory.Exists(full) && Attributes(local) == null;
+                        bool Missing() => Directory.Exists(full) && Attributes(local) == null && owner.CanRecycle(path, removal);
                         try
                         {
                             if (!Missing()) continue;
@@ -302,18 +283,12 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                     if (info != null && owner.pending.ContainsKey(path) && Attributes(local) != null)
                         owner.pending.TryRemove(path, out _);
                     if (info == null && item == null) continue;
-                    count++;
-                    if (progress != null && Environment.TickCount64 - lastReport > 160)
-                    {
-                        progress.Report(new(count, sent, 0, conflicts, path));
-                        lastReport = Environment.TickCount64;
-                    }
+                    Report(path);
 
                     if (info == null)
                     {
                         if (item!.IsFolder || item.Sha1 is { Length: 40 })
                         {
-                            owner.online[item.Id] = new(path, item);
                             Placeholders.Create(full, item);
                         }
                         else throw new IOException("缺少文件校验信息。");
@@ -335,7 +310,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                             if (info.IsPartial || retry?.GetValueOrDefault(path) != id)
                             {
                                 errors.Add(new(path, info.IsPartial
-                                    ? "本地文件不完整，请先从原位置或回收站恢复。"
+                                    ? "本地仅有部分数据。请从原位置或云盘「最近删除」恢复，再刷新。"
                                     : "云端位置已变化。可尝试将本地文件重新上传到当前位置。")
                                     { RetryIdentity = info.IsPartial ? null : id });
                                 continue;
@@ -381,11 +356,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                             Placeholders.Release(local, item!, ct);
                     }
 
-                    owner.Remember(path, item!);
-                    if (!item!.IsFolder && item.Sha1 is { Length: 40 } && owner.cloud is IFileRecycler &&
-                        (!owner.observed.TryGetValue(path, out var observation) ||
-                         observation.Parent != parentId || observation.Item != item))
-                        owner.observed[path] = new(parentId, item);
+                    owner.Remember(path, item!, parentId);
                     if (item!.IsFolder)
                     {
                         if (!seen.Add(item.Id)) throw new IOException("云盘目录重复。");
@@ -397,6 +368,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                 { errors.Add(new(path, ex.Message)); }
             }
 
+            if (batch is { Count: > 0 }) CreateFiles(full, relative, parentId, batch);
             foreach (var child in nested)
             {
                 try { await VisitAsync(child.Id, child.Relative, child.Selection); }

@@ -4,7 +4,7 @@
         Title="小米云盘PC" WindowStartupLocation="CenterScreen" Width="690" Height="502"
         ResizeMode="CanResize" MinWidth="640" MinHeight="450" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="14"
         Foreground="{DynamicResource TextFillColorPrimaryBrush}" UseLayoutRounding="True"
-        Loaded="OnLoaded" Closing="OnClosing" StateChanged="OnStateChanged">
+        Loaded="OnLoaded" PreviewKeyDown="HandleShortcut" Closing="OnClosing" StateChanged="OnStateChanged">
     <Window.Resources>
         <ContextMenu x:Key="TrayMenu" Placement="MousePoint" StaysOpen="False" MinWidth="208"
                      FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="14"
@@ -22,37 +22,42 @@
             </MenuItem>
         </ContextMenu>
     </Window.Resources>
-    <Grid Margin="28,18,28,16">
+    <Grid Margin="24,16,24,16" MaxWidth="1080">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="18"/>
+            <RowDefinition Height="16"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <DockPanel LastChildFill="False">
-            <Image Width="38" Height="38" Source="Assets/Mark.png" Margin="0,0,12,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-            <TextBlock Text="小米云盘PC" FontSize="24" VerticalAlignment="Center" FontWeight="SemiBold"/>
-            <TextBlock Name="AppVersion" Style="{StaticResource Caption}" Margin="10,5,0,0"/>
+            <Image Width="34" Height="34" Source="Assets/Mark.png" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+            <TextBlock Text="小米云盘PC" FontSize="21" VerticalAlignment="Center" FontWeight="SemiBold"/>
+            <TextBlock Name="AppVersion" Style="{StaticResource Caption}" FontSize="12" Margin="8,4,0,0"/>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                <Ellipse Name="StatusDot" Fill="{DynamicResource TextFillColorTertiaryBrush}" Width="8" Height="8" Margin="0,0,8,0"/>
-                <TextBlock Name="Status" Text="等待登录" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
-                <Button Name="SignOut" Content="退出登录" Margin="16,0,0,0" Click="SignOutClick" Visibility="Collapsed"/>
+                <Border Style="{StaticResource Card}" Padding="10,5" CornerRadius="14" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse Name="StatusDot" Fill="{DynamicResource TextFillColorTertiaryBrush}" Width="7" Height="7" Margin="0,0,7,0"/>
+                        <TextBlock Name="Status" Text="等待登录" Style="{StaticResource Caption}" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
+                </Border>
+                <Button Name="SignOut" Content="退出登录" Margin="12,0,0,0" Click="SignOutClick" Visibility="Collapsed"
+                        ToolTip="断开云盘并清除本机登录记录"/>
             </StackPanel>
         </DockPanel>
 
         <Border Grid.Row="2" Style="{StaticResource Card}" Name="LoginPage">
-            <Grid Margin="32,15,24,15">
+            <Grid Margin="32,12,24,12" MaxWidth="700">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="228"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center">
-                    <TextBlock Text="扫码登录小米账号" FontSize="22" FontWeight="SemiBold"/>
-                    <TextBlock Margin="0,10,14,22" Style="{StaticResource Caption}" LineHeight="21"
-                               Text="登录后，云盘会显示在文件资源管理器左侧。"/>
+                    <TextBlock Text="扫码登录小米账号" Style="{StaticResource DialogTitle}"/>
+                    <TextBlock Margin="0,6,14,24" Style="{StaticResource Caption}" LineHeight="21"
+                               Text="登录后，在文件资源管理器中访问云盘。"/>
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
                         <TextBlock Text="&#xE713;" Style="{StaticResource Glyph}" Margin="0,0,12,0"/>
-                        <TextBlock Text="打开手机设置，进入「小米账号」"/>
+                        <TextBlock Text="打开手机设置中的「小米账号」"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
                         <TextBlock Text="&#xED14;" Style="{StaticResource Glyph}" Margin="0,0,12,0"/>
@@ -71,21 +76,23 @@
                         </Border>
                         <Border Name="QrHint" CornerRadius="8" Background="{DynamicResource ApplicationBackgroundBrush}">
                             <StackPanel VerticalAlignment="Center" Margin="12">
-                                <TextBlock Name="QrMessage" Text="正在获取二维码…" TextWrapping="Wrap" LineHeight="21"
+                                <TextBlock Text="&#xED14;" Style="{StaticResource Glyph}" Margin="0,0,0,12" FontSize="28"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                <TextBlock Name="QrMessage" AutomationProperties.LiveSetting="Polite" Text="正在获取二维码…" TextWrapping="Wrap" LineHeight="21"
                                            TextAlignment="Center" Style="{StaticResource Caption}"/>
-                                <ProgressBar Name="QrLoading" Margin="18,15,18,0" IsIndeterminate="True" Height="4"/>
+                                <ProgressBar Name="QrLoading" Margin="18,15,18,0" IsIndeterminate="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Height="3"/>
                             </StackPanel>
                         </Border>
                     </Grid>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
-                        <Button Name="Refresh" Click="RefreshClick"
+                        <Button Name="Refresh" Click="RefreshClick" Style="{DynamicResource AccentButtonStyle}"
                                 AutomationProperties.Name="{Binding Text, ElementName=RefreshText}">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE72C;" Style="{StaticResource Glyph}" FontSize="14" Margin="0,0,8,0"/>
                                 <TextBlock Name="RefreshText" Text="刷新二维码"/>
                             </StackPanel>
                         </Button>
-                        <Button Name="ScanAgain" Content="重新扫码" Margin="6,0,0,0"
+                        <Button Name="ScanAgain" Content="重新扫码" Margin="8,0,0,0"
                                 Visibility="Collapsed" Click="ScanAgainClick"/>
                     </StackPanel>
                 </StackPanel>
@@ -95,6 +102,16 @@
         <ScrollViewer Grid.Row="2" Name="FolderPage" Visibility="Collapsed"
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <Grid>
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Setter Property="VerticalAlignment" Value="Top"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=SyncPage}" Value="Collapsed">
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
@@ -106,7 +123,7 @@
                               Data="M1,6.5 V4.5 Q1,2.5 3,2.5 H7 L10,5 H17 Q19,5 19,7 V15.5 Q19,17.5 17,17.5 H3 Q1,17.5 1,15.5 Z M1,8 H19"/>
                         <StackPanel>
                             <TextBlock Name="Location" Text="选择同步文件夹" Style="{StaticResource SettingTitle}"/>
-                            <TextBlock Text="每个账号使用独立文件夹，仅同步下方实际路径中的文件。" Style="{StaticResource SettingDetail}"/>
+                            <TextBlock Text="每个账号单独存放，仅同步实际路径中的文件。" Style="{StaticResource SettingDetail}"/>
                         </StackPanel>
                     </DockPanel>
                     <DockPanel>
@@ -114,7 +131,7 @@
                         <Button Name="DefaultFolder" DockPanel.Dock="Right" Content="默认位置" Click="DefaultClick" Margin="8,0,0,0" MinWidth="88" Height="32"/>
                         <TextBox Name="ParentPath" IsReadOnly="True" Height="32" VerticalContentAlignment="Center" AutomationProperties.Name="存放位置"/>
                     </DockPanel>
-                    <TextBlock Name="FolderPreview" Margin="0,6,0,0" Style="{StaticResource SettingDetail}"/>
+                    <TextBlock Name="FolderPreview" Margin="0,6,0,0" Style="{StaticResource SettingDetail}" ToolTipService.ShowDuration="20000"/>
                     <DockPanel Name="FolderActions" Margin="0,10,0,0">
                         <Button DockPanel.Dock="Right" Name="ApplyFolder" Content="开始同步" Style="{DynamicResource AccentButtonStyle}" Click="ApplyFolderClick" MinWidth="88" Height="32"/>
                         <Button DockPanel.Dock="Right" Name="CancelFolder" Content="取消" Click="CancelFolderClick" Margin="8,0" MinWidth="88" Height="32"/>
@@ -132,7 +149,8 @@
                 <Border Name="SyncCard" Grid.Row="0" Style="{StaticResource SettingCard}">
                     <DockPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center">
-                            <Button Name="SyncNow" Height="32" MinWidth="88" Content="刷新" Margin="0,0,8,0" Click="SyncNowClick"/>
+                            <Button Name="SyncNow" Height="32" MinWidth="88" Content="刷新" Margin="0,0,8,0" Click="SyncNowClick"
+                                    ToolTip="立即核对云盘 (F5)" AutomationProperties.AcceleratorKey="F5"/>
                             <Button Name="StartStop" Height="32" MinWidth="88" Content="断开云盘" IsEnabled="False" Click="StartStopClick"/>
                         </StackPanel>
                         <Path Name="SyncIcon" Style="{StaticResource SettingIcon}"
@@ -145,34 +163,8 @@
                 </Border>
                 <Border Grid.Row="2" Name="StartupCard" Style="{StaticResource SettingCard}">
                     <DockPanel>
-                        <ToggleButton Name="AutoStart" Height="32" DockPanel.Dock="Right" VerticalAlignment="Center"
-                                      AutomationProperties.Name="开机自启" Checked="StartupChanged" Unchecked="StartupChanged" Cursor="Hand">
-                            <ToggleButton.Template>
-                                <ControlTemplate TargetType="ToggleButton">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock Name="Label" Text="关" Margin="0,0,10,0" Style="{StaticResource Caption}"/>
-                                        <Border x:Name="Track" Width="42" Height="22" CornerRadius="11" BorderThickness="1"
-                                                BorderBrush="{DynamicResource TextFillColorSecondaryBrush}" Background="Transparent">
-                                            <Ellipse x:Name="Knob" Width="12" Height="12" HorizontalAlignment="Left" Margin="4,0"
-                                                     Fill="{DynamicResource TextFillColorSecondaryBrush}"/>
-                                        </Border>
-                                    </StackPanel>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsChecked" Value="True">
-                                            <Setter TargetName="Label" Property="Text" Value="开"/>
-                                            <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
-                                            <Setter TargetName="Track" Property="BorderBrush" Value="Transparent"/>
-                                            <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
-                                            <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource ApplicationBackgroundBrush}"/>
-                                        </Trigger>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Knob" Property="Width" Value="14"/>
-                                            <Setter TargetName="Knob" Property="Height" Value="14"/>
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </ToggleButton.Template>
-                        </ToggleButton>
+                        <ToggleButton Name="AutoStart" Style="{StaticResource Switch}" DockPanel.Dock="Right"
+                                      AutomationProperties.Name="开机自启" Checked="StartupChanged" Unchecked="StartupChanged"/>
                         <Path Name="StartupIcon" Style="{StaticResource SettingIcon}"
                               Data="M10,1 V9 M5.5,3.5 A8.4,8.4 0 1 0 14.5,3.5"/>
                         <StackPanel VerticalAlignment="Center">
@@ -183,29 +175,43 @@
                 </Border>
                 <DockPanel Grid.Row="3" Name="DeleteNotice" Margin="3,12,0,4">
                     <TextBlock Text="&#xE946;" Style="{StaticResource Glyph}" FontSize="14" Margin="0,0,9,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                    <TextBlock Style="{StaticResource Caption}" Text="删除文件会移入云端回收站。文件夹删除、重命名暂不同步。"
+                    <TextBlock Style="{StaticResource Caption}" FontSize="12" Text="删除文件将移至云端回收站。暂不同步文件夹删除和重命名。"
                                ToolTip="连接云盘时，删除已同步文件会将其移入云端回收站。仅需腾出本地空间时，请选择「释放空间」。"/>
                 </DockPanel>
             </Grid>
           </Grid>
         </ScrollViewer>
-        <DockPanel Grid.Row="3" Margin="0,12,0,0" Height="32">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <Button Name="Issues" Click="IssuesClick" Margin="0,0,8,0" Visibility="Collapsed"/>
-                <Button Name="ToTray" Content="收起到托盘" Click="ToTrayClick"/>
-                <Button Name="ExitApp" Content="永久退出" Margin="8,0,0,0" Click="ExitClick"/>
-                <Button Name="OpenDrive" Content="打开云盘" Style="{DynamicResource AccentButtonStyle}"
-                        Visibility="{Binding Visibility, ElementName=SyncPage}" Margin="8,0,0,0" MinWidth="88"
-                        Height="32" Click="OpenDriveClick" IsEnabled="False"/>
-            </StackPanel>
-            <Grid>
-                <StackPanel Name="LoginNotice" Orientation="Horizontal" Visibility="{Binding Visibility, ElementName=LoginPage}">
-                    <TextBlock Text="&#xE72E;" Style="{StaticResource Glyph}" FontSize="13" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,8,0"/>
-                    <TextBlock Style="{StaticResource Caption}" Text="非官方客户端 · 登录状态将加密保存在本机" FontSize="12"/>
+        <StackPanel Grid.Row="3" Margin="0,12,0,0">
+            <TextBlock Name="SaveWarning" Style="{StaticResource Caption}" Visibility="Collapsed" Margin="0,0,0,8"
+                       AutomationProperties.LiveSetting="Polite" Text="无法保存登录状态，下次启动需重新扫码。" FontSize="12"/>
+            <DockPanel Height="32">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Name="ToTray" Content="收起到托盘" Click="ToTrayClick" ToolTip="隐藏窗口，保留后台同步"/>
+                    <Button Name="ExitApp" Content="永久退出" Margin="8,0,0,0" Click="ExitClick"/>
+                    <Button Name="OpenDrive" Content="打开云盘" Style="{DynamicResource AccentButtonStyle}"
+                            Visibility="{Binding Visibility, ElementName=SyncPage}" Margin="8,0,0,0" MinWidth="88"
+                            Height="32" Click="OpenDriveClick" IsEnabled="False" ToolTip="在资源管理器中打开 (Ctrl+O)"
+                            AutomationProperties.AcceleratorKey="Ctrl+O"/>
                 </StackPanel>
-                <TextBlock Name="SaveWarning" Style="{StaticResource Caption}" Visibility="Collapsed"
-                           Text="无法保存登录状态，下次启动需重新扫码。" FontSize="12"/>
-            </Grid>
-        </DockPanel>
+                <Grid>
+                    <Button Name="Issues" Click="IssuesClick" HorizontalAlignment="Left" Visibility="Collapsed"
+                            AutomationProperties.LiveSetting="Polite" ToolTip="查看原因并尝试重新同步">
+                        <Button.ContentTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE7BA;" Style="{StaticResource Glyph}" FontSize="14" Margin="0,0,8,0"
+                                               Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
+                                    <TextBlock Text="{Binding}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </Button.ContentTemplate>
+                    </Button>
+                    <StackPanel Name="LoginNotice" Orientation="Horizontal" Visibility="{Binding Visibility, ElementName=LoginPage}">
+                        <TextBlock Text="&#xE72E;" Style="{StaticResource Glyph}" FontSize="13" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,8,0"/>
+                        <TextBlock Style="{StaticResource Caption}" Text="非官方客户端 · 登录信息仅在本机加密保存" FontSize="12"/>
+                    </StackPanel>
+                </Grid>
+            </DockPanel>
+        </StackPanel>
     </Grid>
 </Window>

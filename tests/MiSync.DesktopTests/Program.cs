@@ -100,6 +100,23 @@ internal sealed class DesktopTests : Application
             await DesktopProbe.RunAsync(e.Args[0], e.Args[1]);
             return;
         }
+        string instanceName = "MiSync.Test." + Guid.NewGuid().ToString("N");
+        int launched = 0;
+        int Primary(string pipeName)
+        {
+            launched++;
+            using var server = new System.IO.Pipes.NamedPipeServerStream(pipeName,
+                System.IO.Pipes.PipeDirection.In, 1, System.IO.Pipes.PipeTransmissionMode.Byte,
+                System.IO.Pipes.PipeOptions.Asynchronous);
+            var waiting = server.WaitForConnectionAsync();
+            Check(MiSync.Program.RunOnce(instanceName, true, _ => throw new Exception()) == 0 && !waiting.IsCompleted,
+                "Second background launch does not activate a window");
+            Check(MiSync.Program.RunOnce(instanceName, false, _ => throw new Exception()) == 0 &&
+                waiting.Wait(TimeSpan.FromSeconds(2)), "Second foreground launch signals the first");
+            return 42;
+        }
+        Check(MiSync.Program.RunOnce(instanceName, false, Primary) == 42 && launched == 1 &&
+            MiSync.Program.RunOnce(instanceName, false, _ => 7) == 7, "Single instance guard releases after exit");
         int logins = 0, opens = 0;
         var fixture = Path.Combine(Path.GetTempPath(), "MiSync-Startup-" + Guid.NewGuid());
         Directory.CreateDirectory(fixture);
@@ -145,6 +162,10 @@ internal sealed class DesktopTests : Application
         Check(Ago(86400) == "昨天 12:00" && Ago(172800) == "前天 12:00" &&
             Ago(259200) == "03月01日 12:00" && Ago(86400 * 63) == "2025年12月31日 12:00",
             "Calendar day and year boundaries");
+        TimeSpan Next(double seconds) => MiSync.MainWindow.NextSummaryUpdate(now.AddSeconds(-seconds), now);
+        Check(Next(59.75).TotalMilliseconds == 250 && Next(60).TotalSeconds == 60 &&
+            Next(3599).TotalSeconds == 1 && Next(3600).TotalHours == 12,
+            "Summary wakes at the next visible time boundary only");
         var midnight = new DateTimeOffset(2026, 1, 1, 0, 15, 0, TimeSpan.Zero);
         Check(MiSync.MainWindow.RelativeTime(midnight.AddMinutes(-30), midnight) == "30分钟前" &&
             MiSync.MainWindow.RelativeTime(midnight.AddHours(-1), midnight) == "昨天 23:15",
@@ -192,6 +213,13 @@ internal sealed class DesktopTests : Application
         {
             var dialog = Windows.OfType<IssuesDialog>().Single();
             Check(dialog.Files.Items.Count == failures.Length && dialog.Dismiss.IsVisible, "Retry dialog lists all issues");
+            ClickIcon(icon, Forms.MouseButtons.Right);
+            Check(!menu.IsOpen && dialog.IsVisible, "Tray cannot open another modal over retry dialog");
+            Check(!System.Windows.Input.ApplicationCommands.Copy.CanExecute(null, dialog),
+                "Copy requires a selected row");
+            dialog.Files.SelectedIndex = 0;
+            Check(System.Windows.Input.ApplicationCommands.Copy.CanExecute(null, dialog),
+                "Keyboard copy available for selected issue");
             var generator = dialog.Files.ItemContainerGenerator;
             Check(generator.ContainerFromIndex(0) != null && generator.ContainerFromIndex(5000) == null,
                 "Large issue list only creates visible rows");
