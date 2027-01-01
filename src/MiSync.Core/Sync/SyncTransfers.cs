@@ -7,7 +7,7 @@ public sealed partial class SyncEngine
 {
     private sealed partial class Pass
     {
-        private async Task WalkAsync(Folder folder, Filter? filter)
+        private async Task WalkAsync(Folder folder, PathSelection? filter)
         {
             ct.ThrowIfCancellationRequested();
             if (folder.Local) CheckDirectory(folder.Path);
@@ -27,7 +27,7 @@ public sealed partial class SyncEngine
                 foreach (var item in children)
                 {
                     ct.ThrowIfCancellationRequested();
-                    try { ValidateName(item.Name); }
+                    try { SyncPath.ValidateName(item.Name); }
                     catch (InvalidDataException ex)
                     {
                         issues.Add(new(folder.Relative, $"已跳过云端名称「{item.Name}」。{ex.Message}"));
@@ -54,14 +54,14 @@ public sealed partial class SyncEngine
             foreach (var name in names)
             {
                 ct.ThrowIfCancellationRequested();
-                if (Ignore(name)) continue;
+                if (SyncPath.Ignore(name)) continue;
                 var relative = Path.Combine(folder.Relative, name);
                 current = relative;
                 Report();
 
                 try
                 {
-                    ValidateName(name);
+                    SyncPath.ValidateName(name);
                     if (ambiguous.Contains(name)) throw new IOException("存在多个同名项，无法安全合并。");
                     var path = Path.Combine(folder.Path, name);
                     var local = folder.Local ? Attributes(path) : null;

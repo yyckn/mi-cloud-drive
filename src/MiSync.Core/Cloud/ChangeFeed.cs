@@ -18,7 +18,38 @@ public sealed partial class XiaomiDrive : IChangeFeed
 {
     private const int FeedLimit = 200;
     private readonly Dictionary<string, string> parentById = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Dictionary<string, DriveItem>> children = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Folder> children = new(StringComparer.Ordinal);
+
+    private sealed class Folder
+    {
+        private readonly Dictionary<string, DriveItem> entries = new(StringComparer.Ordinal);
+        private FolderSnapshot? snapshot;
+        public int Count => entries.Count;
+        public DriveItem? Find(string id) => entries.GetValueOrDefault(id);
+        public void Set(DriveItem item)
+        {
+            if (Find(item.Id) == item) return;
+            entries[item.Id] = item;
+            snapshot = null;
+        }
+        public void Remove(string id)
+        {
+            if (entries.Remove(id)) snapshot = null;
+        }
+
+        public FolderSnapshot? Snapshot()
+        {
+            if (snapshot != null) return snapshot;
+            foreach (var item in entries.Values)
+            {
+                if (item.IsFolder) continue;
+                if (item.Sha1 is not { Length: 40 } hash) return null;
+                foreach (char c in hash)
+                    if (!Uri.IsHexDigit(c)) return null;
+            }
+            return snapshot = new(entries.Values.ToArray());
+        }
+    }
     private string cursor = "";
     private bool feedUnavailable, indexReady;
 
@@ -111,7 +142,7 @@ public sealed partial class XiaomiDrive : IChangeFeed
     {
         if (change.Parent != null && change.Item != null && parentById.GetValueOrDefault(change.Id) == change.Parent)
         {
-            children[change.Parent][change.Id] = change.Item;
+            children[change.Parent].Set(change.Item);
             return;
         }
         if (parentById.Remove(change.Id, out var previous))
@@ -123,8 +154,8 @@ public sealed partial class XiaomiDrive : IChangeFeed
         if (change.Item == null || change.Parent == null) return;
         parentById[change.Id] = change.Parent;
         if (!children.TryGetValue(change.Parent, out var items))
-            children[change.Parent] = items = new(StringComparer.Ordinal);
-        items[change.Id] = change.Item;
+            children[change.Parent] = items = new();
+        items.Set(change.Item);
     }
 
     private async Task VerifyRootAsync(CancellationToken ct)
@@ -142,7 +173,7 @@ public sealed partial class XiaomiDrive : IChangeFeed
                 continue;
             var item = ParseItem(row);
             if (Field(row, "parentId") is { } parent && parent != "0" ||
-                root == null || !seen.Add(item.Id) || !root.TryGetValue(item.Id, out var known) ||
+                root == null || !seen.Add(item.Id) || root.Find(item.Id) is not { } known ||
                 known.Name != item.Name || known.IsFolder != item.IsFolder || known.Size != item.Size ||
                 (item.Sha1 != null && known.Sha1 != null && !item.Sha1.Equals(known.Sha1, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("增量目录与云盘根目录不一致。");
@@ -166,13 +197,10 @@ public sealed partial class XiaomiDrive : IChangeFeed
         for (int depth = 0; folder != "0"; depth++)
         {
             if (depth >= 512 || !parentById.TryGetValue(folder, out var parent) ||
-                !children[parent][folder].IsFolder) return null;
+                children[parent].Find(folder)?.IsFolder != true) return null;
             folder = parent;
         }
-        if (!children.TryGetValue(parentId, out var items)) return Array.Empty<DriveItem>();
-        foreach (var item in items.Values)
-            if (!item.IsFolder && (item.Sha1 is not { Length: 40 } hash || !hash.All(Uri.IsHexDigit))) return null;
-        return items.Values.ToArray();
+        return children.TryGetValue(parentId, out var items) ? items.Snapshot() : FolderSnapshot.Empty;
     }
 
     public void RememberItem(string parentId, DriveItem item)

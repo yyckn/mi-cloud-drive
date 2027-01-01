@@ -41,7 +41,7 @@ public sealed partial class SyncEngine : ISyncPass
         this.drive = drive ?? throw new ArgumentNullException(nameof(drive));
         accountId = drive.AccountId;
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
-        ValidateName(remoteFolderName);
+        SyncPath.ValidateName(remoteFolderName);
         this.remoteFolderName = remoteFolderName;
         this.localRoot = Absolute(localRoot);
         this.stateDirectory = Absolute(stateDirectory);
@@ -79,25 +79,6 @@ public sealed partial class SyncEngine : ISyncPass
         Names.Equals(root, path) || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
 
-    private static readonly char[] InvalidChars = Path.GetInvalidFileNameChars();
-    private static readonly HashSet<string> Devices = new(Names)
-        { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" };
-
-    internal static void ValidateName(string name)
-    {
-        if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name.IndexOfAny(InvalidChars) >= 0 ||
-            name.EndsWith('.') || name.EndsWith(' '))
-            throw new InvalidDataException("名称无法安全用于 Windows 文件夹。");
-        string first = name.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
-        if (Devices.Contains(first) || (first.Length == 4 && first[..3] is "COM" or "LPT" && "0123456789¹²³".Contains(first[3])))
-            throw new InvalidDataException("文件名与 Windows 设备名冲突。");
-    }
-
-    internal static bool Ignore(string name) =>
-        Names.Equals(name, "desktop.ini") || Names.Equals(name, "Thumbs.db") ||
-        (name.StartsWith(".misync-", StringComparison.OrdinalIgnoreCase) &&
-         name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase));
-
     // Re-check parents immediately before disk operations, including incremental requests
     // that might otherwise enter a newly created junction without a directory scan.
     private static void CheckDirectory(string path, bool create = false)
@@ -117,27 +98,6 @@ public sealed partial class SyncEngine : ISyncPass
     // A null hash represents a paired directory. Only record a file after both sides
     // have the same verified content. Retain the baseline when either side disappears.
     private sealed record Baseline(string? Hash, long Size, long Modified, long Created);
-
-    private sealed class Filter
-    {
-        public bool All;
-        public readonly Dictionary<string, Filter> Children = new(Names);
-
-        public void Add(string relative)
-        {
-            if (Path.IsPathRooted(relative)) throw new InvalidDataException("请求的路径必须是相对路径。");
-            var parts = relative.Split(['/', '\\']);
-            foreach (string part in parts) ValidateName(part);
-            var node = this;
-            foreach (string part in parts)
-            {
-                if (!node.Children.TryGetValue(part, out var child))
-                    node.Children[part] = child = new Filter();
-                node = child;
-            }
-            node.All = true;
-        }
-    }
 
     private sealed partial class Pass(SyncEngine owner, IProgress<SyncProgress>? progress, CancellationToken ct)
     {
@@ -172,11 +132,11 @@ public sealed partial class SyncEngine : ISyncPass
 
         public async Task<SyncResult> ExecuteAsync(string[]? paths)
         {
-            Filter? filter = null;
+            PathSelection? filter = null;
             if (paths != null)
             {
                 incremental = true;
-                filter = new Filter();
+                filter = new PathSelection();
                 foreach (string path in paths)
                 {
                     try { filter.Add(path); }

@@ -49,6 +49,19 @@ public static unsafe class Placeholders
         return Read(handle, out _);
     }
 
+    // One handle for both the reparse check and identity. Only the two "not found"
+    // errors mean absent: a sharing violation or access denial must not cause a write.
+    internal static PlaceholderInfo? InspectIfPresent(string path, out bool directory)
+    {
+        using var handle = CreateFileW(path, ReadAttributes, FileShare.ReadWrite | FileShare.Delete,
+            0, 3, OpenReparsePoint | BackupSemantics, 0);
+        if (!handle.IsInvalid) return Read(handle, out directory);
+        int error = Marshal.GetLastWin32Error();
+        if (error is not (2 or 3)) throw OpenFailure(error);
+        directory = false;
+        return null;
+    }
+
     internal static void HydrateForMove(string path, string id)
     {
         using var handle = Open(path, GenericRead, FileShare.Read);
@@ -138,10 +151,9 @@ public static unsafe class Placeholders
     private static byte[] Validate(DriveItem item, string? path = null)
     {
         string name = item.Name;
-        if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-            name.EndsWith('.') || name.EndsWith(' ') ||
-            (path != null && !string.Equals(Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidDataException("云端名称无效或与本地名称不匹配。");
+        Sync.SyncPath.ValidateName(name);
+        if (path != null && !string.Equals(Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("云端名称与本地名称不匹配。");
         if (string.IsNullOrWhiteSpace(item.Id) || Utf8.GetByteCount(item.Id) > MaxIdentity ||
             (!item.IsFolder && item.Size < 0))
             throw new InvalidDataException("云端标识或文件大小无效。");
@@ -162,14 +174,12 @@ public static unsafe class Placeholders
     private static SafeFileHandle Open(string path, uint access, FileShare share)
     {
         var file = CreateFileW(path, access, share, 0, 3, OpenReparsePoint | BackupSemantics, 0);
-        if (file.IsInvalid)
-        {
-            int error = Marshal.GetLastWin32Error();
-            file.Dispose();
-            throw new IOException($"无法打开本地项目。{new Win32Exception(error).Message}", error);
-        }
+        if (file.IsInvalid) throw OpenFailure(Marshal.GetLastWin32Error());
         return file;
     }
+
+    private static IOException OpenFailure(int error) =>
+        new($"无法打开本地项目。{new Win32Exception(error).Message}", error);
 
     private static PlaceholderInfo Read(SafeFileHandle handle, out bool directory)
     {

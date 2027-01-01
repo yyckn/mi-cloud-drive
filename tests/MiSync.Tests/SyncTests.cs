@@ -114,6 +114,17 @@ internal static class SyncTests
 
     private static async Task InvalidPathsAsync()
     {
+        var selection = new PathSelection();
+        foreach (var invalid in new[] { "CON", "CoM¹.ext", "LPT0.txt", "CONOUT$.log", "conin$ .bak",
+            @"safe\..\name", @"safe\NUL.ext", @"safe\\name", "AUX", "PRN.log", "a.", "name:stream" })
+        {
+            try { selection.Add(invalid); throw new InvalidOperationException("Accepted " + invalid); }
+            catch (InvalidDataException) { }
+        }
+        Require(selection.Children.Count == 0, "Invalid suffix left a partially selected directory");
+        selection.Add("资料/COM10.pdf");
+        selection.Add(@"资料\com10.PDF");
+        Require(selection.Children["资料"].Children.Count == 1, "Selection did not merge aliases");
         using var pair = new Pair();
         string root = await pair.CreateRootAsync();
         string outside = Directory.CreateDirectory(Path.Combine(pair.Base, "outside")).FullName;

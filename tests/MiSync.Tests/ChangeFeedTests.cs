@@ -30,6 +30,36 @@ internal static class ChangeFeedTests
         await IncrementalAsync();
         await FallbackAsync();
         await InterruptedAsync();
+        await SnapshotAsync();
+    }
+
+    private static async Task SnapshotAsync()
+    {
+        using var server = new Server();
+        using var client = new HttpClient(server);
+        using var drive = new XiaomiDrive(client, client, "test");
+        server.Page("", "one", false, Folder("docs"), Folder("other"), FileRow("a", "docs"));
+        server.Root(Folder("docs"), Folder("other"));
+        await drive.RefreshIndexAsync(default);
+        var first = (FolderSnapshot)drive.CachedChildren("docs")!;
+        var root = drive.CachedChildren("0");
+        Require(first.Find("A.TXT")?.Id == "a" && first.Find("b") == null, "Case-insensitive lookup failed");
+        for (int i = 0; i < 10000; i++)
+            Require(ReferenceEquals(first, drive.CachedChildren("docs")), "Unchanged folder rebuilt");
+        drive.RememberItem("docs", first[0] with { Id = "duplicate", Name = "A.txt" });
+        var duplicate = (FolderSnapshot)drive.CachedChildren("docs")!;
+        await ExpectAsync<IOException>(() => Task.FromResult(duplicate.Find("a.txt")));
+        Require(first.Count == 1 && duplicate.Count == 2 && ReferenceEquals(root, drive.CachedChildren("0")),
+            "A write mutated an active snapshot or invalidated an unrelated folder");
+        server.Page("one", "two", false, FileRow("a", "other"), new { id = "duplicate", status = "deleted" });
+        await drive.RefreshIndexAsync(default);
+        Require(drive.CachedChildren("docs")?.Count == 0 &&
+            drive.CachedChildren("other")?.Single().Id == "a", "Move did not invalidate both folders");
+        server.Page("two", "three", false, FileRow("a", "other", new string('z', 40)));
+        await drive.RefreshIndexAsync(default);
+        Require(drive.CachedChildren("other") == null, "Invalid metadata reused an older snapshot");
+        server.Verify();
+        Console.WriteLine("PASS 10000 snapshot reads, ambiguous names and invalidation");
     }
 
     private static async Task RecycleAsync()

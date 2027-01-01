@@ -185,13 +185,20 @@ internal sealed class DesktopTests : Application
         var summary = window.Detail.Text;
         Check(summary.EndsWith("秒前 已同步 0 项，上传了 0 个文件，下载了 0 个文件"), "Ready summary format");
         await Until(() => window.Detail.Text != summary && window.Detail.Text.Contains("秒前 已同步"));
-        var failures = Enumerable.Range(0, 10).Select(i => new MiSync.Core.Sync.SyncIssue($"test{i}", "保留本地项目")).ToArray();
+        var failures = Enumerable.Range(0, 10000).Select(i => new MiSync.Core.Sync.SyncIssue($"test{i}", "保留本地项目")).ToArray();
         typeof(MainWindow).GetMethod("ShowIssues", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, [failures]);
         var beforeRetry = cloud.Listings;
         _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
         {
             var dialog = Windows.OfType<IssuesDialog>().Single();
-            Check(dialog.Files.Items.Count == 10 && dialog.Dismiss.IsVisible, "Retry dialog lists all issues");
+            Check(dialog.Files.Items.Count == failures.Length && dialog.Dismiss.IsVisible, "Retry dialog lists all issues");
+            var generator = dialog.Files.ItemContainerGenerator;
+            Check(generator.ContainerFromIndex(0) != null && generator.ContainerFromIndex(5000) == null,
+                "Large issue list only creates visible rows");
+            dialog.Files.ScrollIntoView(failures[9999]);
+            dialog.Files.UpdateLayout();
+            Check(generator.ContainerFromIndex(9999) != null && generator.ContainerFromIndex(5000) == null,
+                "Last of 10000 issues remains reachable");
             ClickButton(dialog, "Retry");
         }));
         ClickButton(window, "Issues");

@@ -139,7 +139,7 @@ public sealed partial class CloudConnection
             string[] parts = relative.Split(['\\', '/']);
             for (int i = 0; i < parts.Length; i++)
             {
-                SyncEngine.ValidateName(parts[i]);
+                SyncPath.ValidateName(parts[i]);
                 path = Path.Combine(path, parts[i]);
                 var info = Placeholders.Inspect(path);
                 if (!info.IsPlaceholder || !info.IsInSync || info.IsPartial) return false;

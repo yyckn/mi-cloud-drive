@@ -10,22 +10,25 @@
     <StackPanel>
         <StackPanel Margin="20,16">
             <TextBlock Name="CountLabel" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12"/>
-            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="250">
-                <ItemsControl Name="Files">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border Style="{StaticResource SettingCard}" Padding="12,9" Margin="0,0,0,4">
-                                <StackPanel>
-                                    <TextBlock Text="{Binding RelativePath}" TextWrapping="Wrap"/>
-                                    <TextBlock Text="{Binding Message}" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
-                                </StackPanel>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </ScrollViewer>
+            <ListBox Name="Files" MaxHeight="250" BorderThickness="0" Background="Transparent"
+                     Padding="0" HorizontalContentAlignment="Stretch" AutomationProperties.Name="未同步的文件"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True"
+                     VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
+                <ListBox.ItemsPanel>
+                    <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Margin="4,6" ToolTip="{Binding RelativePath}">
+                            <TextBlock Text="{Binding RelativePath}" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding Message}" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
             <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0"
-                       Text="重试会重新核对云盘。对于云端位置已变化的完整文件，将尝试在当前目录补传，保留原位置的副本。"/>
+                       Text="重试会重新核对云盘。只补传本地完整的文件，保留原位置副本。"/>
         </StackPanel>
         <Border Padding="20,14" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                 Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">

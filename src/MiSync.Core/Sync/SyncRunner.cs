@@ -137,7 +137,7 @@ public sealed class SyncRunner(ISyncPass engine, string localRoot)
 
     private void Changed(string? path)
     {
-        if (!string.IsNullOrEmpty(path) && SyncEngine.Ignore(Path.GetFileName(path))) return;
+        if (!string.IsNullOrEmpty(path) && SyncPath.Ignore(Path.GetFileName(path))) return;
         lock (gate)
         {
             if (manual || overflow) return;

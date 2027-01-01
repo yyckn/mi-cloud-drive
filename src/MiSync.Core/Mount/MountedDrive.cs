@@ -15,8 +15,9 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
     private readonly IChangeFeed? feed;
     private readonly CloudConnection connection;
     private readonly string statePath;
-    private readonly ConcurrentDictionary<string, DriveItem> online = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, string> locations = new(StringComparer.Ordinal);
+    // Hydration callbacks read the item and path together, independently of the scan gate.
+    private sealed record OnlineEntry(string Path, DriveItem Item);
+    private readonly ConcurrentDictionary<string, OnlineEntry> online = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DriveItem> baseline = new(Names);
     // Only entries actually observed in this connection can produce a delete.
     // Missing items on startup, watcher overflow and renames are never proof of a delete.
@@ -114,8 +115,8 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
         statePath = Path.Combine(account, "catalog.json");
         Root = Path.Combine(account, "小米云盘");
         var previousRoot = previousHome == null ? null : Path.Combine(SyncLocation.Account(previousHome, cloud.AccountId), "小米云盘");
-        connection = new CloudConnection(Root, cloud, id => online.GetValueOrDefault(id), activity,
-            previousRoot, id => locations.GetValueOrDefault(id));
+        connection = new CloudConnection(Root, cloud, id => online.GetValueOrDefault(id)?.Item, activity,
+            previousRoot, id => online.GetValueOrDefault(id)?.Path);
     }
 
     public void Connect()
@@ -138,8 +139,7 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
             foreach (var (path, item) in saved)
             {
                 baseline[path] = item;
-                locations[item.Id] = path;
-                online[item.Id] = item;
+                online[item.Id] = new(path, item);
             }
         }
         connection.Connect();
@@ -191,30 +191,11 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
 
     private void Remember(string path, DriveItem item)
     {
-        online[item.Id] = item;
-        locations[item.Id] = path;
+        if (!online.TryGetValue(item.Id, out var entry) || entry.Item != item || entry.Path != path)
+            online[item.Id] = new(path, item);
         if (baseline.GetValueOrDefault(path) == item) return;
         baseline[path] = item;
         changed = true;
-    }
-
-    private sealed class Selection
-    {
-        public readonly Dictionary<string, Selection> Next = new(Names);
-        public bool All;
-        public void Include(string path)
-        {
-            if (Path.IsPathRooted(path)) throw new InvalidDataException("无效的变动路径。");
-            var current = this;
-            foreach (string part in path.Split(['/', '\\']))
-            {
-                SyncEngine.ValidateName(part);
-                if (!current.Next.TryGetValue(part, out var node))
-                    current.Next[part] = node = new();
-                current = node;
-            }
-            current.All = true;
-        }
     }
 
     private sealed class IndexPass(MountedDrive owner, IProgress<SyncProgress>? progress, CancellationToken ct,
@@ -229,60 +210,63 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
 
         public async Task<SyncResult> ExecuteAsync(IEnumerable<string>? paths)
         {
-            Selection? filter = null;
+            PathSelection? filter = null;
             if (paths != null)
             {
                 filter = new();
                 foreach (var path in paths)
                 {
-                    try { filter.Include(path); }
+                    try { filter.Add(path); }
                     catch (InvalidDataException ex) { errors.Add(new(path, ex.Message)); }
                 }
+                if (filter.Children.Count == 0) return new(0, 0, 0, 0, errors);
             }
             await VisitAsync("0", "", filter);
             return new(count, sent, 0, conflicts, errors) { Recycled = recycled };
         }
 
-        private async Task VisitAsync(string parentId, string relative, Selection? selection)
+        private async Task VisitAsync(string parentId, string relative, PathSelection? selection)
         {
             ct.ThrowIfCancellationRequested();
             var full = Path.Combine(owner.Root, relative);
             if (relative.Length != 0) _ = Placeholders.Inspect(full); // Refuse foreign reparse points.
             var list = owner.feed?.CachedChildren(parentId) ?? await owner.cloud.ListAsync(parentId, ct);
-            var children = new Dictionary<string, DriveItem>(Names);
-            var ambiguous = new HashSet<string>(Names);
-            var names = new HashSet<string>(Names);
-            foreach (var remote in list)
-            {
-                if (!children.TryAdd(remote.Name, remote)) ambiguous.Add(remote.Name);
-            }
+            var children = list as FolderSnapshot ?? new FolderSnapshot(list);
+            HashSet<string>? ambiguous = null;
+            IEnumerable<string> names;
             if (selection == null)
             {
+                var all = new HashSet<string>(Names);
                 foreach (string path in Directory.EnumerateFileSystemEntries(full))
-                    if (!names.Add(Path.GetFileName(path))) ambiguous.Add(Path.GetFileName(path));
-                names.UnionWith(children.Keys);
+                {
+                    ct.ThrowIfCancellationRequested();
+                    string localName = Path.GetFileName(path);
+                    if (!all.Add(localName)) (ambiguous ??= new(Names)).Add(localName);
+                }
+                all.UnionWith(children.Names);
+                names = all;
             }
-            else names.UnionWith(selection.Next.Keys);
+            else names = selection.Children.Keys;
 
             // Materialize all immediate names before descending, so Explorer can display the root early.
-            var nested = new List<(string Id, string Relative, Selection? Selection)>();
+            var nested = new List<(string Id, string Relative, PathSelection? Selection)>();
             foreach (var name in names)
             {
                 ct.ThrowIfCancellationRequested();
-                if (SyncEngine.Ignore(name) || name.StartsWith("~$", StringComparison.Ordinal)) continue;
+                if (SyncPath.Ignore(name) || name.StartsWith("~$", StringComparison.Ordinal)) continue;
                 string path = Path.Combine(relative, name);
                 try
                 {
-                    SyncEngine.ValidateName(name);
-                    if (ambiguous.Contains(name)) throw new IOException("存在多个同名项目，未自动合并。");
-                    children.TryGetValue(name, out var item);
+                    SyncPath.ValidateName(name);
+                    if (ambiguous?.Contains(name) == true) throw new IOException("存在多个同名项目，未自动合并。");
+                    var item = children.Find(name);
                     if (item != null && (string.IsNullOrWhiteSpace(item.Id) || item.Id == "0"))
                         throw new InvalidDataException("云盘返回的项目标识无效。");
                     string local = Path.Combine(full, name);
                     var previous = owner.baseline.GetValueOrDefault(path);
-                    var attributes = Attributes(local);
-                    if (attributes == null && moving.Contains(path)) continue;
-                    if (attributes == null && owner.pending.TryGetValue(path, out var removal))
+                    var info = Placeholders.InspectIfPresent(local, out bool folder);
+                    if (info == null && moving.Contains(path)) continue;
+                    if (info == null && owner.pending.TryGetValue(path, out var removal))
                     {
                         // A poll can race a replacement save. Wait for the watcher's settle interval.
                         long remaining = 400 - (Environment.TickCount64 - removal.At);
@@ -304,7 +288,6 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                             }
                             owner.baseline.Remove(path);
                             owner.online.TryRemove(expected.Id, out _);
-                            owner.locations.TryRemove(expected.Id, out _);
                             owner.changed = true;
                             ((ICollection<KeyValuePair<string, Removal>>)owner.pending).Remove(new(path, removal));
                             count++;
@@ -316,29 +299,27 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                             throw;
                         }
                     }
-                    if (attributes != null && owner.pending.ContainsKey(path) && Attributes(local) != null)
+                    if (info != null && owner.pending.ContainsKey(path) && Attributes(local) != null)
                         owner.pending.TryRemove(path, out _);
-                    if (attributes == null && item == null) continue;
+                    if (info == null && item == null) continue;
                     count++;
-                    if (Environment.TickCount64 - lastReport > 160)
+                    if (progress != null && Environment.TickCount64 - lastReport > 160)
                     {
-                        progress?.Report(new(count, sent, 0, conflicts, path));
+                        progress.Report(new(count, sent, 0, conflicts, path));
                         lastReport = Environment.TickCount64;
                     }
 
-                    if (attributes == null)
+                    if (info == null)
                     {
                         if (item!.IsFolder || item.Sha1 is { Length: 40 })
                         {
-                            owner.online[item.Id] = item;
+                            owner.online[item.Id] = new(path, item);
                             Placeholders.Create(full, item);
                         }
                         else throw new IOException("缺少文件校验信息。");
                     }
                     else
                     {
-                        var info = Placeholders.Inspect(local);
-                        bool folder = attributes.Value.HasFlag(FileAttributes.Directory);
                         if (!folder && owner.moves.TryGetValue(path, out var move))
                         {
                             if (item != null || info.Identity != move.File.Item.Id)
@@ -401,12 +382,14 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                     }
 
                     owner.Remember(path, item!);
-                    if (!item!.IsFolder && item.Sha1 is { Length: 40 })
+                    if (!item!.IsFolder && item.Sha1 is { Length: 40 } && owner.cloud is IFileRecycler &&
+                        (!owner.observed.TryGetValue(path, out var observation) ||
+                         observation.Parent != parentId || observation.Item != item))
                         owner.observed[path] = new(parentId, item);
                     if (item!.IsFolder)
                     {
                         if (!seen.Add(item.Id)) throw new IOException("云盘目录重复。");
-                        var child = selection?.Next[name];
+                        var child = selection?.Children[name];
                         nested.Add((item.Id, path, child?.All == true ? null : child));
                     }
                 }
@@ -464,7 +447,6 @@ public sealed class MountedDrive : IDisposable, ISyncPass, IDeleteEvents
                 await ((IFileRecycler)owner.cloud).RecycleAsync(move.File.Parent, original, Verified, ct);
                 owner.baseline.Remove(move.Source);
                 owner.online.TryRemove(original.Id, out _);
-                owner.locations.TryRemove(original.Id, out _);
                 owner.changed = true;
                 return copy;
             }

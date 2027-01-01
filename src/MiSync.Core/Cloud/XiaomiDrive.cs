@@ -46,13 +46,19 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
         && value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False
             ? value.ToString() : null;
 
-    private static string Required(JsonElement value, string key) =>
-        !string.IsNullOrWhiteSpace(Field(value, key)) ? Field(value, key)! : throw new InvalidDataException($"小米云盘未返回 {key}。");
+    private static string Required(JsonElement value, string key)
+    {
+        var field = Field(value, key);
+        return !string.IsNullOrWhiteSpace(field) ? field! : throw new InvalidDataException($"小米云盘未返回 {key}。");
+    }
 
     private static string Id(string id)
     {
-        if (id.Length is < 1 or > 128 || !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+        if (id.Length is < 1 or > 128)
             throw new InvalidDataException("云盘返回的文件标识无效。");
+        foreach (char c in id)
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_'))
+                throw new InvalidDataException("云盘返回的文件标识无效。");
         return id;
     }
 
@@ -306,8 +312,7 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
         int offset = raw.StartsWith("&&&START&&&", StringComparison.Ordinal) ? 11 : 0;
         try
         {
-            using var doc = JsonDocument.Parse(raw.AsMemory(offset));
-            return doc.RootElement.Clone();
+            return JsonElement.Parse(raw.AsSpan(offset));
         }
         catch (JsonException) { throw new InvalidDataException("小米服务没有返回预期的数据，请重新登录或稍后重试。"); }
     }
