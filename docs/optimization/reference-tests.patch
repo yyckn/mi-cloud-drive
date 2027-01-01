@@ -1,0 +1,190 @@
+diff --git a/tests/MiSync.DesktopTests/DesktopProbe.cs b/tests/MiSync.DesktopTests/DesktopProbe.cs
+index 9aaefe5..0cf837a 100644
+--- a/tests/MiSync.DesktopTests/DesktopProbe.cs
++++ b/tests/MiSync.DesktopTests/DesktopProbe.cs
+@@ -61,0 +62,5 @@ internal static class DesktopProbe
++            if (mode == "--soak")
++            {
++                await SoakAsync(window, process, int.Parse(arg));
++                return;
++            }
+@@ -68,0 +74,20 @@ internal static class DesktopProbe
++            // Also measure time to the entire signed-in visual tree so deferred
++            // settings construction cannot be counted as a free first-frame win.
++            double ready = 0, transition = 0;
++            if (mode == "--measure-ready")
++            {
++                clock.Restart();
++                var home = Path.Combine(Path.GetTempPath(), "MiSync-preview-" + Guid.NewGuid().ToString("N"));
++                window.ShowSync(new NoNetwork(), home);
++                window.FolderActions.Visibility = Visibility.Collapsed;
++                window.DeleteNotice.Visibility = Visibility.Visible;
++                window.SyncPage.Visibility = Visibility.Visible;
++                window.OpenDrive.IsEnabled = window.StartStop.IsEnabled = true;
++                window.AutoStart.IsChecked = true;
++                window.UpdateLayout();
++                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
++                transition = clock.Elapsed.TotalMilliseconds;
++                ready = (DateTime.UtcNow - started).TotalMilliseconds;
++                if (!window.OpenDrive.IsVisible || !window.SyncPage.IsVisible)
++                    throw new InvalidOperationException("Incomplete dashboard");
++            }
+@@ -86 +111 @@ internal static class DesktopProbe
+-                init, tray, trayPrivate, first, priv, ws, dialogMs, opened, retained, count = problems.Length
++                init, tray, trayPrivate, first, ready, transition, priv, ws, dialogMs, opened, retained, count = problems.Length
+@@ -95,0 +121,38 @@ internal static class DesktopProbe
++    private static async Task SoakAsync(MainWindow window, Process process, int iterations)
++    {
++        if (iterations is < 10 or > 500) throw new ArgumentOutOfRangeException(nameof(iterations));
++        var issues = Problems(1000);
++        var dialogs = new List<WeakReference>();
++        var measurements = new List<object>();
++        for (int i = -5; i < iterations; i++)
++        {
++            dialogs.Add(await OpenAndCloseAsync(window, issues));
++            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
++            if ((i + 1) % 10 != 0 && i != iterations - 1) continue;
++            GC.Collect();
++            GC.WaitForPendingFinalizers();
++            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
++            long heap = GC.GetTotalMemory(true);
++            process.Refresh();
++            measurements.Add(new { cycles = i + 1, heap, handles = process.HandleCount,
++                priv = process.PrivateMemorySize64, alive = dialogs.Count(x => x.IsAlive) });
++        }
++        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(measurements));
++        if (dialogs.Take(dialogs.Count - 2).Any(x => x.IsAlive))
++            throw new InvalidOperationException("Closed dialog retained beyond the last two dispatcher cycles");
++    }
++
++    private static async Task<WeakReference> OpenAndCloseAsync(MainWindow window, SyncIssue[] issues)
++    {
++        var dialog = new IssuesDialog(window, issues);
++        Show(dialog);
++        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
++        // Baseline uses a non-virtualized ItemsControl; no scroll API.
++        dialog.Files.UpdateLayout();
++        if (dialog.Files.ItemContainerGenerator.ContainerFromIndex(issues.Length - 1) == null)
++            throw new InvalidOperationException("Failed to reach the final issue");
++        var reference = new WeakReference(dialog);
++        dialog.Close();
++        return reference;
++    }
++
+diff --git a/tests/MiSync.DesktopTests/Program.cs b/tests/MiSync.DesktopTests/Program.cs
+index d7d4052..4f09223 100644
+--- a/tests/MiSync.DesktopTests/Program.cs
++++ b/tests/MiSync.DesktopTests/Program.cs
+@@ -98 +98 @@ internal sealed class DesktopTests : Application
+-        if (e.Args.Length == 2 && e.Args[0] is "--measure" or "--capture")
++        if (e.Args.Length == 2 && e.Args[0] is "--measure" or "--measure-ready" or "--capture" or "--capture-light" or "--soak")
+@@ -100 +100,11 @@ internal sealed class DesktopTests : Application
+-            await DesktopProbe.RunAsync(e.Args[0], e.Args[1]);
++            if (e.Args[0] == "--capture-light")
++            {
++#if NETFRAMEWORK
++                ModernWpf.ThemeManager.Current.ApplicationTheme = ModernWpf.ApplicationTheme.Light;
++#else
++#pragma warning disable WPF0001
++                ThemeMode = ThemeMode.Light;
++#pragma warning restore WPF0001
++#endif
++            }
++            await DesktopProbe.RunAsync(e.Args[0] == "--capture-light" ? "--capture" : e.Args[0], e.Args[1]);
+diff --git a/tests/MiSync.Tests/Program.cs b/tests/MiSync.Tests/Program.cs
+index 92679ca..cc12982 100644
+--- a/tests/MiSync.Tests/Program.cs
++++ b/tests/MiSync.Tests/Program.cs
+@@ -9,0 +10,6 @@ if (args is ["--measure", var count])
++if (args is ["--measure-upload"])
++{
++    await UploadProbe.RunAsync();
++    return;
++}
++
+diff --git a/tests/MiSync.Tests/UploadProbe.cs b/tests/MiSync.Tests/UploadProbe.cs
+new file mode 100644
+index 0000000..e145d64
+--- /dev/null
++++ b/tests/MiSync.Tests/UploadProbe.cs
+@@ -0,0 +1,80 @@
++using System.Diagnostics;
++using System.Net;
++using System.Security.Cryptography;
++using System.Text.Json;
++using MiSync.Core.Cloud;
++
++namespace MiSync.Tests;
++
++// Measure file reading + upload metadata preparation, not network throughput.
++// The server only accepts a byte-verified whole-file deduplication request.
++internal static class UploadProbe
++{
++    private const int Block = 4 * 1024 * 1024;
++    private sealed class Fixture(byte[] data) : HttpMessageHandler
++    {
++        public string Digest { get; } = Convert.ToHexStringLower(SHA1.HashData(data));
++        private readonly (string Sha1, string Md5)[] expected =
++            Enumerable.Range(0, (data.Length + Block - 1) / Block).Select(i =>
++            {
++                var part = data.AsSpan(i * Block, Math.Min(Block, data.Length - i * Block));
++                return (Convert.ToHexStringLower(SHA1.HashData(part)), Convert.ToHexStringLower(MD5.HashData(part)));
++            }).ToArray();
++        private static HttpResponseMessage Ok(object data) => new(HttpStatusCode.OK)
++            { Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new { code = 0, data })) };
++
++        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
++        {
++            ct.ThrowIfCancellationRequested();
++            string path = request.RequestUri!.AbsolutePath;
++            if (request.Method == HttpMethod.Get && path == "/drive/v2/user/files/123")
++                return Ok(new { id = "123", name = "test.bin", type = "file", sha1 = Digest, size = data.Length });
++
++            if (request.Method != HttpMethod.Post || path != "/drive/v2/user/files/create")
++                throw new InvalidOperationException("Unexpected storage request");
++            var form = System.Web.HttpUtility.ParseQueryString(await request.Content!.ReadAsStringAsync(ct));
++            using var info = JsonDocument.Parse(form["data"]!);
++            using var meta = JsonDocument.Parse(form["kss"]!);
++            var blocks = meta.RootElement.GetProperty("block_infos");
++            if (info.RootElement.GetProperty("sha1").GetString() != Digest || blocks.GetArrayLength() != expected.Length)
++                throw new InvalidDataException("Whole-file metadata mismatch");
++            for (int i = 0; i < expected.Length; i++)
++                if (blocks[i].GetProperty("sha1").GetString() != expected[i].Sha1 ||
++                    blocks[i].GetProperty("md5").GetString() != expected[i].Md5 ||
++                    blocks[i].GetProperty("size").GetInt32() != Math.Min(Block, data.Length - i * Block))
++                    throw new InvalidDataException("Block metadata mismatch");
++            return Ok(new { exists = true, id = "123" });
++        }
++    }
++
++    public static async Task RunAsync(bool measure = true)
++    {
++        var samples = new List<object>();
++        string path = Path.GetTempFileName();
++        try
++        {
++            int[] sizes = measure ? [256 * 1024, Block, Block + 5] : [1, Block];
++            foreach (int size in sizes)
++            {
++                var data = new byte[size];
++                new Random(42).NextBytes(data);
++                await File.WriteAllBytesAsync(path, data);
++                using var fixture = new Fixture(data);
++                using var http = new HttpClient(fixture);
++                using var cloud = new XiaomiDrive(http, http, "bench");
++                var timer = new Stopwatch();
++                for (int i = 0; i < (measure ? 12 : 1); i++)
++                {
++                    timer.Restart();
++                    var result = await cloud.UploadAsync("0", "test.bin", path, null, default);
++                    timer.Stop();
++                    if (result.Size != size || result.Sha1 != fixture.Digest)
++                        throw new InvalidOperationException("Incorrect return value");
++                    if (i >= 2) samples.Add(new { size, ms = timer.Elapsed.TotalMilliseconds });
++                }
++            }
++            if (measure) Console.WriteLine(JsonSerializer.Serialize(samples));
++        }
++        finally { File.Delete(path); }
++    }
++}
