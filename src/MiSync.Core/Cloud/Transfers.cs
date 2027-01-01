@@ -28,16 +28,18 @@ public sealed partial class XiaomiDrive
         var buffer = ArrayPool<byte>.Shared.Rent((int)Math.Min(size, BlockSize));
         try
         {
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
-            var blocks = new List<BlockInfo>();
+            // For a single block its digest is already the digest of the whole file.
+            // Still compute and verify all service-required block and revision fields.
+            using var hash = size > BlockSize ? IncrementalHash.CreateHash(HashAlgorithmName.SHA1) : null;
+            var blocks = new List<BlockInfo>((int)((size + BlockSize - 1) / BlockSize));
             while (source.Position < size)
             {
                 var data = buffer.AsMemory(0, (int)Math.Min(BlockSize, size - source.Position));
                 await source.ReadExactlyAsync(data, ct).ConfigureAwait(false);
-                hash.AppendData(buffer, 0, data.Length);
+                hash?.AppendData(buffer, 0, data.Length);
                 blocks.Add(new(Hex(SHA1.HashData(data.Span)), Hex(MD5.HashData(data.Span)), data.Length));
             }
-            string sha1 = Hex(hash.GetHashAndReset());
+            string sha1 = hash == null ? blocks[0].sha1 : Hex(hash.GetHashAndReset());
             var info = new Dictionary<string, object>
             {
                 ["fileName"] = name,

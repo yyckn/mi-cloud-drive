@@ -6,6 +6,7 @@ param(
     [ValidateRange(100,50000)][int]$Files=2048,
     [ValidateRange(1,5000)][int]$Issues=1000,
     [ValidateSet('net10','net48')][string[]]$Targets=@('net10','net48'),
+    [switch]$SaveBinaries,
     [switch]$NoBuild,
     [switch]$NoCapture,
     [switch]$OnlyUI
@@ -25,6 +26,14 @@ try {
         }
         $desktop=".\tests\MiSync.DesktopTests\bin\Release\$tfm\MiSync.DesktopTests.exe"
         $core=".\tests\MiSync.Tests\bin\Release\$tfm\MiSync.Tests.exe"
+        if($SaveBinaries){
+            foreach($project in 'MiSync.Tests','MiSync.DesktopTests'){
+                $snapshot="$Output/bin/$tfm/$project"
+                if(Test-Path -LiteralPath $snapshot){throw "Snapshot already exists: $snapshot"}
+                $null=New-Item -Type Directory -Path $snapshot
+                Copy-Item -Path "tests/$project/bin/Release/$tfm/*" -Destination $snapshot -Recurse
+            }
+        }
         if(!$NoCapture){
             & $desktop --capture $root
             if($LASTEXITCODE){throw "Window capture failed: $target"}

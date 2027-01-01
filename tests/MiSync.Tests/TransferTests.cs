@@ -33,6 +33,7 @@ internal static class TransferTests
 
     public static async Task RunAsync()
     {
+        await UploadProbe.RunAsync(measure: false);
         var server = new FakeServer();
         using var api = new HttpClient(new Handler(server.ApiAsync));
         using var storage = new HttpClient(new Handler(server.StorageAsync));

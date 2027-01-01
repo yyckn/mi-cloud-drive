@@ -22,7 +22,7 @@ public partial class IssuesDialog : Window
         if (issues.Any(i => i.CanRetryUpload))
             RetryHint.Text = "重试会在当前位置补传完整文件，保留原位置副本。";
         CopyFeedback.Text = "选中后按 Ctrl+C 复制相对路径";
-        Retry.SetBinding(IsEnabledProperty, new Binding("IsEnabled") { Source = owner.SyncNow });
+        Retry.SetBinding(IsEnabledProperty, new Binding("IsEnabled") { Source = owner.OpenDrive });
     }
 
     private void CanCopyPath(object sender, CanExecuteRoutedEventArgs e) =>

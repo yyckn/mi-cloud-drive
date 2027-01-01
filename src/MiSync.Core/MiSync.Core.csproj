@@ -3,4 +3,11 @@
   <ItemGroup>
     <PackageReference Condition="'$(TargetFramework)' != 'net48'" Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
   </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="Polyfill" Version="11.4.5" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" Version="10.0.0" />
+    <PackageReference Include="System.Threading.Channels" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="$(WindowsContractsVersion)" />
+    <Reference Include="System.Security"/>
+  </ItemGroup>
 </Project>

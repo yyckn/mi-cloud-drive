@@ -10,8 +10,8 @@ public partial class App : Application
 {
     public App()
     {
-#if NETFRAMEWORK
         InitializeComponent();
+#if NETFRAMEWORK
         FrameworkTheme.Apply(this);
 #else
 #pragma warning disable WPF0001
@@ -43,9 +43,9 @@ public partial class App : Application
 #if NETFRAMEWORK
                 var acl = new PipeSecurity();
                 acl.SetAccessRuleProtection(true, false);
-                using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
-                acl.AddAccessRule(new PipeAccessRule(identity.User,
-                    PipeAccessRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+                using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+                    acl.AddAccessRule(new PipeAccessRule(identity.User,
+                        PipeAccessRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
                 using var pipe = new NamedPipeServerStream(PipeName, PipeDirection.In, 1,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, acl);
 #else

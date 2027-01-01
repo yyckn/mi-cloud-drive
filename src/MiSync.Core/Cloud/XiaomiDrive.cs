@@ -62,16 +62,28 @@ public sealed partial class XiaomiDrive : ICloudDrive, IDisposable
         return id;
     }
 
-    private static DriveItem ParseItem(JsonElement row)
+    // Numeric metadata is usually an integer. Older endpoints also send it as
+    // a string. Preserve the wire fallback without allocating for all numeric rows.
+    private static bool TryReadInt64(JsonElement row, string key, out long result, string? fallback = null)
     {
-        string id = Id(Required(row, "id"));
+        if ((!row.TryGetProperty(key, out var value) || value.ValueKind is JsonValueKind.Null
+                or JsonValueKind.Object or JsonValueKind.Array) && fallback != null)
+            row.TryGetProperty(fallback, out value);
+        if (value.ValueKind == JsonValueKind.Number) return value.TryGetInt64(out result);
+        return long.TryParse(value.ValueKind == JsonValueKind.String ? value.GetString() : null,
+            NumberStyles.Integer, CultureInfo.InvariantCulture, out result);
+    }
+
+    private static DriveItem ParseItem(JsonElement row, string? validatedId = null)
+    {
+        string id = validatedId ?? Id(Required(row, "id"));
         string name = Required(row, "name");
         bool folder = Required(row, "type").Equals("folder", StringComparison.OrdinalIgnoreCase);
         long size = 0;
-        if (!folder && (!long.TryParse(Field(row, "size"), out size) || size < 0))
+        if (!folder && (!TryReadInt64(row, "size", out size) || size < 0))
             throw new InvalidDataException("云端文件缺少大小信息。");
         DateTimeOffset? time = null;
-        if (long.TryParse(Field(row, "localModifyTime") ?? Field(row, "modifyTime"), out var ms)
+        if (TryReadInt64(row, "localModifyTime", out long ms, "modifyTime")
             && ms is > 0 and <= 253402300799999)
             time = DateTimeOffset.FromUnixTimeMilliseconds(ms);
         return new(id, name, folder, size, Field(row, "sha1"), time, Field(row, "revision"));

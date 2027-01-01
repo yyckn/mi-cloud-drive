@@ -135,7 +135,7 @@ public sealed partial class XiaomiDrive : IChangeFeed
         string parent = Id(Required(row, "parentId"));
         if (status != "normal" || id == "0" || parent == id)
             throw new InvalidDataException("增量目录记录异常。");
-        return new(id, parent, ParseItem(row));
+        return new(id, parent, ParseItem(row, id));
     }
 
     private void Apply(Change change)

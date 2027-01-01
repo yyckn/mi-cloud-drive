@@ -150,7 +150,6 @@ public partial class MainWindow
 
     protected override void OnClosed(EventArgs e)
     {
-        summaryTimer.Stop();
         Qr.Source = null;
         ReleaseTray();
         (drive as IDisposable)?.Dispose();

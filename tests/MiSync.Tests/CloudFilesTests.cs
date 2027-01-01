@@ -15,6 +15,7 @@ internal static class CloudFilesTests
 
     public static async Task RunAsync()
     {
+        await CancelQueuedHydrationsAsync();
         var root = Directory.CreateDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             $"MiSync-CfTest-{Guid.NewGuid():N}")).FullName;
         var cloud = new MemoryDrive();
@@ -150,6 +151,57 @@ internal static class CloudFilesTests
         }
     }
 
+    private static async Task CancelQueuedHydrationsAsync()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var root = Directory.CreateDirectory(Path.Combine(home, $"MiSync-CancelTest-{Guid.NewGuid():N}")).FullName;
+        var cloud = new MemoryDrive { BlockTransfers = true };
+        var template = cloud.Item;
+        var files = Enumerable.Range(0, 6).Select(i => template with { Name = $"read-{i}.bin", Id = $"f{i}" }).ToList();
+        CloudConnection Open() => new(root, cloud, id => files.SingleOrDefault(x => x.Id == id), _ => { });
+        try
+        {
+            using var connection = Open();
+            connection.Connect();
+            Require(Placeholders.CreateFiles(root, files).All(hr => hr >= 0), "Create hydration test files");
+            int Partial() => files.Count(x => Placeholders.Inspect(Path.Combine(root, x.Name)).IsPartial);
+            Require(Partial() == files.Count, "Batch was not initially online only");
+            var clients = files.Select(item => ShellAsync(Path.Combine(root, item.Name),
+                "try { $null = [IO.File]::ReadAllBytes($env:MISYNC_TEST_PATH); 'unexpected' } catch { 'cancelled' }")).ToArray();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            try
+            {
+                while (connection.PendingHydrations < files.Count || Volatile.Read(ref cloud.Downloads) < 3)
+                    await Task.Delay(20, timeout.Token);
+                Require(cloud.Downloads == 3, $"Hydration concurrency exceeded the worker cap: {cloud.Downloads}");
+            }
+            finally
+            {
+                var elapsed = Stopwatch.StartNew();
+                connection.Dispose();
+                Console.WriteLine($"Disconnect took {elapsed.ElapsedMilliseconds}ms; outstanding={connection.PendingHydrations}");
+            }
+            var results = await Task.WhenAll(clients);
+            while (connection.PendingHydrations > 0) await Task.Delay(20, timeout.Token);
+            int disconnected = Partial();
+            cloud.BlockTransfers = false;
+            using var resumed = Open();
+            resumed.Connect();
+            Console.WriteLine($"Shutdown: reads={string.Join(",", results)}, downloads={cloud.Downloads}, " +
+                $"partial offline={disconnected} resumed={Partial()} allocation={GetCompressedFileSizeW(Path.Combine(root, files[0].Name), out _)}");
+            Require(results.All(x => x == "cancelled") && cloud.Downloads == 3 && Partial() == files.Count,
+                "Shutdown left queued requests or unverified content");
+            await ReadAsync(Path.Combine(root, files[0].Name), cloud);
+            Console.WriteLine("PASS 6 simultaneous reads, 3-slot limit, cancellation, drain and reconnect");
+        }
+        finally
+        {
+            CloudConnection.Unregister(root);
+            foreach (var item in files) File.Delete(Path.Combine(root, item.Name));
+            Directory.Delete(root);
+        }
+    }
+
     private static async Task CheckPreviousCacheAsync(string oldRoot, string folder, MemoryDrive cloud)
     {
         var root = Directory.CreateDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -216,12 +268,14 @@ internal static class CloudFilesTests
         public string AccountId => accountId;
         public byte[] Data = RandomNumberGenerator.GetBytes(1024 * 1024 + 7);
         public int Downloads;
+        public bool BlockTransfers;
         public DriveItem Item => new("file", "测试文件.bin", false, Data.Length,
             Convert.ToHexString(SHA1.HashData(Data)), DateTimeOffset.UtcNow);
 
         public async Task DownloadAsync(DriveItem item, Stream destination, CancellationToken ct)
         {
             Interlocked.Increment(ref Downloads);
+            if (BlockTransfers) await Task.Delay(Timeout.Infinite, ct);
             await destination.WriteAsync(Data, ct);
         }
 

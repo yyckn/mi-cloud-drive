@@ -40,7 +40,8 @@ internal sealed class PathSelection
 {
     private static readonly char[] Separators = ['/', '\\'];
     internal bool All { get; private set; }
-    internal Dictionary<string, PathSelection> Children { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, PathSelection>? children;
+    internal Dictionary<string, PathSelection> Children => children ??= new(StringComparer.OrdinalIgnoreCase);
 
     internal void Add(string relative)
     {

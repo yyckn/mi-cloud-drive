@@ -24,26 +24,25 @@ public partial class MainWindow
 
     private void ShowFolderPage()
     {
-        SyncPage.Visibility = confirmed == null ? Visibility.Collapsed : Visibility.Visible;
-        FolderCard.IsEnabled = syncing == null || mounted != null;
+        Dashboard.SyncPage.Visibility = confirmed == null ? Visibility.Collapsed : Visibility.Visible;
+        Dashboard.FolderCard.IsEnabled = syncing == null || mounted != null;
         ShowIssues(issues);
-        FolderPage.Visibility = Visibility.Visible;
-        CancelFolder.Visibility = confirmed == null ? Visibility.Collapsed : Visibility.Visible;
+        Dashboard.CancelFolder.Visibility = confirmed == null ? Visibility.Collapsed : Visibility.Visible;
         PreviewFolder(confirmed ?? saved);
     }
 
     private void PreviewFolder(string parent)
     {
         selected = parent;
-        ParentPath.ToolTip = ParentPath.Text = parent;
-        FolderPreview.ToolTip = FolderPreview.Text = "实际路径  " + folders!.Root(parent);
+        Dashboard.ParentPath.ToolTip = Dashboard.ParentPath.Text = parent;
+        Dashboard.FolderPreview.ToolTip = Dashboard.FolderPreview.Text = "实际路径  " + folders!.Root(parent);
         bool pending = !StringComparer.OrdinalIgnoreCase.Equals(parent, confirmed);
-        FolderActions.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
-        DeleteNotice.Visibility = pending ? Visibility.Collapsed : Visibility.Visible;
-        FolderHint.ToolTip = FolderHint.Text = pending && !StringComparer.OrdinalIgnoreCase.Equals(parent, saved)
+        Dashboard.FolderActions.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
+        Dashboard.DeleteNotice.Visibility = pending ? Visibility.Collapsed : Visibility.Visible;
+        Dashboard.FolderHint.ToolTip = Dashboard.FolderHint.Text = pending && !StringComparer.OrdinalIgnoreCase.Equals(parent, saved)
             ? "旧目录会保留，未上传的修改不会自动迁移。请先完成上传。"
             : "";
-        ApplyFolder.Content = confirmed == null ? "开始同步" : "确认位置";
+        Dashboard.ApplyFolder.Content = confirmed == null ? "开始同步" : "确认位置";
     }
 
     private void DefaultClick(object sender, RoutedEventArgs e) => PreviewFolder(SyncLocation.DefaultParent);
@@ -83,11 +82,13 @@ public partial class MainWindow
         }
         if (syncing != null && mounted == null) return;
         var current = folders;
+        string target = selected;
+        var page = Dashboard;
         switching = true;
-        FolderPage.IsEnabled = SignOut.IsEnabled = false;
+        page.FolderPage.IsEnabled = SignOut.IsEnabled = false;
         try
         {
-            await Task.Run(() => current.Validate(selected));
+            await Task.Run(() => current.Validate(target));
             if (closing || current != folders) return;
             bool resume = syncing != null;
             if (resume)
@@ -97,19 +98,19 @@ public partial class MainWindow
                 if (closing || current != folders) return;
             }
             var fallback = resume ? confirmed : null;
-            confirmed = selected;
+            confirmed = target;
             ShowFolderPage();
             StartMount(fallback);
         }
         catch (Exception ex)
         {
             if (current == folders && !closing)
-                FolderHint.ToolTip = FolderHint.Text = Describe(ex);
+                Dashboard.FolderHint.ToolTip = Dashboard.FolderHint.Text = Describe(ex);
         }
         finally
         {
             switching = false;
-            FolderPage.IsEnabled = SignOut.IsEnabled = true;
+            page.FolderPage.IsEnabled = SignOut.IsEnabled = true;
         }
     }
 }

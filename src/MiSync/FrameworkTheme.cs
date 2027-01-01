@@ -14,16 +14,8 @@ internal static class FrameworkTheme
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
-    public static void TrackCaption(Window window)
-    {
+    public static void TrackCaption(Window window) =>
         window.SourceInitialized += (_, _) => UpdateCaption(window);
-        SystemParameters.StaticPropertyChanged += OnSettingsChanged;
-        window.Closed += (_, _) => SystemParameters.StaticPropertyChanged -= OnSettingsChanged;
-        void OnSettingsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
-        {
-            if (args.PropertyName == nameof(SystemParameters.HighContrast)) UpdateCaption(window);
-        }
-    }
 
     internal static bool UpdateCaption(Window window)
     {
@@ -49,12 +41,31 @@ internal static class FrameworkTheme
         void Update()
         {
             bool dark = ThemeManager.Current.ActualApplicationTheme == ApplicationTheme.Dark;
-            void Brush(string name, string light, string night) =>
-                app.Resources[name + "Brush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(dark ? night : light));
+            bool contrast = SystemParameters.HighContrast;
+            void Brush(string name, string light, string night)
+            {
+                if (contrast)
+                {
+                    app.Resources[name + "Brush"] = name switch
+                    {
+                        "ApplicationBackground" or "CardBackgroundFillColorDefault" or "ControlFillColorDefault" => SystemColors.WindowBrush,
+                        "TextOnAccentFillColorPrimary" => SystemColors.HighlightTextBrush,
+                        "AccentFillColorDefault" => SystemColors.HighlightBrush,
+                        _ => SystemColors.WindowTextBrush
+                    };
+                    return;
+                }
+                var color = new SolidColorBrush((Color)ColorConverter.ConvertFromString(dark ? night : light));
+                color.Freeze();
+                app.Resources[name + "Brush"] = color;
+            }
             Brush("ApplicationBackground", "#F3F3F3", "#202020");
             Brush("TextFillColorPrimary", "#1A1A1A", "#FFFFFF");
             Brush("TextFillColorSecondary", "#595959", "#CFCFCF");
             Brush("TextFillColorTertiary", "#757575", "#A0A0A0");
+            Brush("ControlFillColorDefault", "#B3FFFFFF", "#0FFFFFFF");
+            Brush("ControlStrokeColorDefault", "#17000000", "#12FFFFFF");
+            Brush("TextOnAccentFillColorPrimary", "#FFFFFF", "#000000");
             Brush("CardBackgroundFillColorDefault", "#FAFAFA", "#2C2C2C");
             Brush("CardStrokeColorDefault", "#16000000", "#44000000");
             Brush("DividerStrokeColorDefault", "#1A000000", "#20FFFFFF");
@@ -63,7 +74,19 @@ internal static class FrameworkTheme
             Brush("AccentFillColorDefault", "#0067C0", "#60CDFF");
             foreach (Window window in app.Windows) UpdateCaption(window);
         }
-        ThemeManager.Current.ActualApplicationThemeChanged += (_, _) => Update();
+        void OnThemeChanged(object? sender, object args) => Update();
+        void OnSettingsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName == nameof(SystemParameters.HighContrast)) Update();
+        }
+
+        ThemeManager.Current.ActualApplicationThemeChanged += OnThemeChanged;
+        SystemParameters.StaticPropertyChanged += OnSettingsChanged;
+        app.Exit += (_, _) =>
+        {
+            ThemeManager.Current.ActualApplicationThemeChanged -= OnThemeChanged;
+            SystemParameters.StaticPropertyChanged -= OnSettingsChanged;
+        };
         Update();
     }
 }

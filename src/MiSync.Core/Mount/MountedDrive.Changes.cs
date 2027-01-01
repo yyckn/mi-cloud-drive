@@ -90,6 +90,23 @@ public sealed partial class MountedDrive
         created.Add(path);
     }
 
+    private void ProtectOrphan(string path, string id)
+    {
+        // If the destination reached a scan before the source's delete event,
+        // the source must not subsequently be interpreted as a standalone delete.
+        if (!online.TryGetValue(id, out var original) || Names.Equals(original.Path, path)) return;
+        string source = original.Path;
+        if (observed.TryGetValue(source, out var known) && known.Item.Id == id &&
+            File.Exists(Path.Combine(Root, source))) return;
+        lock (eventGate)
+        {
+            if (pending.TryGetValue(source, out var removal) && removal.File.Item.Id == id)
+                pending.TryRemove(source, out _);
+            if (observed.TryGetValue(source, out known) && known.Item.Id == id)
+                observed.TryRemove(source, out _);
+        }
+    }
+
     private bool CanRecycle(string path, Removal removal)
     {
         lock (eventGate)

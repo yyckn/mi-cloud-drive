@@ -24,9 +24,12 @@ public sealed partial class CloudConnection : IDisposable
     private readonly CancellationTokenSource shutdown = new();
     private readonly ConcurrentDictionary<Fetch, CancellationTokenSource> pending = new();
     private readonly SemaphoreSlim parallelism = new(3);
+    private readonly TaskCompletionSource<bool> drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal int PendingHydrations => pending.Count;
     private GCHandle context;
     private long connection;
     private bool disposed;
+    private int workersReleased;
     private ExplorerDrive? sidebar;
     public ExplorerDrive Sidebar => sidebar ?? throw new InvalidOperationException("云盘尚未连接。");
 
@@ -156,6 +159,9 @@ public sealed partial class CloudConnection : IDisposable
         {
             if (disposed) return;
             shutdown.Cancel();
+            // Acknowledge cancelled reads while the transport is still valid.
+            // Bound the grace period if a storage backend ignores cancellation.
+            if (!pending.IsEmpty) drained.Task.Wait(1000);
             if (context.IsAllocated)
             {
                 // The context must remain rooted until the platform stops dispatching callbacks.
@@ -164,10 +170,20 @@ public sealed partial class CloudConnection : IDisposable
             }
             var entry = sidebar;
             sidebar = null;
-            shutdown.Dispose();
+            Volatile.Write(ref disposed, true);
+            ReleaseWorkersIfIdle();
             entry?.SetVisible(false);
-            disposed = true;
         }
+    }
+
+    // CfDisconnect stops new callbacks. Already queued hydration workers still
+    // need their cancellation source and semaphore until the last one completes.
+    private void ReleaseWorkersIfIdle()
+    {
+        if (!Volatile.Read(ref disposed) || !pending.IsEmpty ||
+            Interlocked.Exchange(ref workersReleased, 1) != 0) return;
+        parallelism.Dispose();
+        shutdown.Dispose();
     }
 
     /// <summary>Explicit removal only. Windows removes online-only placeholders when unregistering.</summary>
@@ -195,13 +211,24 @@ public sealed partial class CloudConnection : IDisposable
                 Request = info->Size >= sizeof(Native.Info) ? info->Request : 0,
                 Offset = range->Offset, Length = range->Length
             };
+            if (owner.shutdown.IsCancellationRequested)
+            {
+                Fail(fetch, Cancelled);
+                return;
+            }
             if (info->FileIdentity == null || info->FileIdentityLength is 0 or > 4096)
                 throw new InvalidDataException();
             // All callback pointers expire on return. Only store copied fields.
             fetch.Identity = StrictUtf8.GetString(info->FileIdentity, (int)info->FileIdentityLength);
             var source = CancellationTokenSource.CreateLinkedTokenSource(owner.shutdown.Token);
             owner.pending[fetch] = source;
-            _ = Task.Run(() => owner.HydrateAsync(fetch, source));
+            try { _ = Task.Run(() => owner.HydrateAsync(fetch, source)); }
+            catch
+            {
+                owner.pending.TryRemove(fetch, out _);
+                source.Dispose();
+                throw;
+            }
         }
         catch
         {

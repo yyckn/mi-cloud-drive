@@ -37,7 +37,7 @@
                 </ListBox>
             </Border>
             <TextBlock Name="RetryHint" Style="{StaticResource Caption}" Margin="0,12,0,0" LineHeight="18"
-                       Text="修复后重试，重新核对云盘。"/>
+                       Text="重试会重新核对云盘，不会补传不完整的文件。"/>
         </StackPanel>
         <Border Style="{StaticResource DialogFooter}">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

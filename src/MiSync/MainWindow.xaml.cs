@@ -29,8 +29,6 @@ public partial class MainWindow : Window
     private string? statusBrush;
     private (string Account, string Parent)? interrupted;
     private IReadOnlyList<SyncIssue> issues = [];
-    private readonly System.Windows.Threading.DispatcherTimer summaryTimer = new();
-    private DateTimeOffset? lastSync;
     private int uploaded;
     private int downloads;
     private int itemCount;
@@ -50,13 +48,22 @@ public partial class MainWindow : Window
         this.startLogin = startLogin ?? BeginLogin;
         this.openCloudFolder = openCloudFolder ?? OpenCloudFolder;
         InitializeComponent();
-        summaryTimer.Tick += (_, _) => UpdateSummary();
-        Detail.IsVisibleChanged += (_, _) => UpdateSummary();
 #if NETFRAMEWORK
         FrameworkTheme.TrackCaption(this);
 #endif
 
         AppVersion.Text = "v" + typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+    }
+
+    public static readonly DependencyProperty IsCompactProperty =
+        DependencyProperty.Register(nameof(IsCompact), typeof(bool), typeof(MainWindow), new PropertyMetadata(false));
+    public bool IsCompact => (bool)GetValue(IsCompactProperty);
+
+    protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
+    {
+        base.OnRenderSizeChanged(sizeInfo);
+        bool compact = sizeInfo.NewSize.Height < 484;
+        if (sizeInfo.HeightChanged && IsCompact != compact) SetValue(IsCompactProperty, compact);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e) => StartInTray();
@@ -69,11 +76,30 @@ public partial class MainWindow : Window
         startLogin();
     }
 
+    internal SyncDashboard Dashboard => (SyncDashboard)DashboardHost.Child;
+
+    private void AttachDashboard()
+    {
+        var page = new SyncDashboard();
+        DashboardHost.Child = page;
+        OpenDrive.SetBinding(VisibilityProperty, new System.Windows.Data.Binding("Visibility") { Source = page.SyncPage });
+        page.BrowseFolder.Click += BrowseClick;
+        page.DefaultFolder.Click += DefaultClick;
+        page.ApplyFolder.Click += ApplyFolderClick;
+        page.CancelFolder.Click += CancelFolderClick;
+        page.StartStop.Click += StartStopClick;
+        page.SyncNow.Click += SyncNowClick;
+        page.AutoStart.Checked += StartupChanged;
+        page.AutoStart.Unchecked += StartupChanged;
+        UpdateStartupControl();
+    }
+
     private bool updatingStartup;
+    private string? startupWarning;
 
     private void StartupChanged(object sender, RoutedEventArgs e)
     {
-        if (!updatingStartup) UpdateStartup(AutoStart.IsChecked == true);
+        if (!updatingStartup) UpdateStartup(Dashboard.AutoStart.IsChecked == true);
     }
 
     private void UpdateStartup(bool? enabled)
@@ -83,15 +109,22 @@ public partial class MainWindow : Window
         {
             if (enabled.HasValue) startup.SetEnabled(enabled.Value);
             else startup.Initialize();
-            AutoStart.ToolTip = null;
+            startupWarning = null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            AutoStart.ToolTip = "无法设置开机自启，请检查启动文件夹权限或重新安装。";
-            if (enabled.HasValue) MessageBox.Show(this, AutoStart.ToolTip.ToString(), "开机自启");
+            startupWarning = "无法设置开机自启，请检查启动文件夹权限或重新安装。";
+            if (enabled.HasValue) MessageBox.Show(this, startupWarning, "开机自启");
         }
+        UpdateStartupControl();
+    }
+
+    private void UpdateStartupControl()
+    {
+        if (startup == null || DashboardHost.Child == null) return;
+        Dashboard.AutoStart.ToolTip = startupWarning;
         updatingStartup = true;
-        try { AutoStart.IsChecked = startup.Enabled; }
+        try { Dashboard.AutoStart.IsChecked = startup.Enabled; }
         finally { updatingStartup = false; }
     }
 
@@ -107,64 +140,12 @@ public partial class MainWindow : Window
         if (tray != null) tray.Text = Title + " · " + text;
     }
 
-    private void SetStep(string heading, string message)
-    {
-        lastSync = null;
-        summaryTimer.Stop();
-        Step.ToolTip = Step.Text = heading;
-        Detail.ToolTip = Detail.Text = message;
-    }
-
-    internal static string RelativeTime(DateTimeOffset then, DateTimeOffset now)
-    {
-        var age = now - then;
-        if (age.TotalSeconds < 60) return $"{Math.Max(0, (int)age.TotalSeconds)}秒前";
-        if (age.TotalMinutes < 60) return $"{(int)age.TotalMinutes}分钟前";
-        var format = (now.Date - then.Date).Days switch
-        {
-            0 => "今天 HH:mm",
-            1 => "昨天 HH:mm",
-            2 => "前天 HH:mm",
-            _ => then.Year == now.Year ? "MM月dd日 HH:mm" : "yyyy年MM月dd日 HH:mm"
-        };
-        return then.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
-    }
-
-    private void ShowSummary()
-    {
-        Step.ToolTip = Step.Text = "云盘已就绪";
-        lastSync = DateTimeOffset.Now;
-        UpdateSummary();
-    }
-
-    private void UpdateSummary()
-    {
-        summaryTimer.Stop();
-        if (closing || !Detail.IsVisible || lastSync is not DateTimeOffset synced) return;
-        var now = DateTimeOffset.Now;
-        var time = RelativeTime(synced.ToLocalTime(), now);
-        var message = $"{time} 已同步 {itemCount} 项，上传了 {uploaded} 个文件，下载了 {downloads} 个文件";
-        if (Detail.Text != message) Detail.ToolTip = Detail.Text = message;
-        summaryTimer.Interval = NextSummaryUpdate(synced, now);
-        summaryTimer.Start();
-    }
-
-    internal static TimeSpan NextSummaryUpdate(DateTimeOffset then, DateTimeOffset now)
-    {
-        var elapsed = now - then;
-        if (elapsed < TimeSpan.Zero) return TimeSpan.FromSeconds(1);
-        if (elapsed.TotalHours >= 1) return now.Date.AddDays(1) - now.DateTime;
-        long unit = elapsed.TotalMinutes < 1 ? TimeSpan.TicksPerSecond : TimeSpan.TicksPerMinute;
-        // Round up, not down, to avoid a spin on the previous second.
-        return TimeSpan.FromMilliseconds(Math.Ceiling((unit - elapsed.Ticks % unit) / (double)TimeSpan.TicksPerMillisecond));
-    }
-
     private void HandleShortcut(object sender, KeyEventArgs e)
     {
         if (closing || switching || issuesDialog != null || exitDialog != null) return;
         if (e.Key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None)
         {
-            if (SyncNow.IsVisible && SyncNow.IsEnabled) runner?.RequestFullSync();
+            if (DashboardHost.Child != null && Dashboard.SyncNow.IsVisible && Dashboard.SyncNow.IsEnabled) runner?.RequestFullSync();
             else if (Refresh.IsVisible && Refresh.IsEnabled && !e.IsRepeat) startLogin();
             else return;
         }
@@ -320,6 +301,7 @@ public partial class MainWindow : Window
 
     internal void ShowSync(ICloudDrive signedIn, string settingsHome)
     {
+        AttachDashboard();
         drive = signedIn;
         Qr.Source = null;
         QrLoading.Visibility = Visibility.Collapsed;
@@ -339,7 +321,7 @@ public partial class MainWindow : Window
     {
         if (switching) return;
         if (syncing == null) { StartMount(); return; }
-        StartStop.IsEnabled = SyncNow.IsEnabled = OpenDrive.IsEnabled = false;
+        Dashboard.StartStop.IsEnabled = Dashboard.SyncNow.IsEnabled = OpenDrive.IsEnabled = false;
         SetStatus("正在断开");
         syncing.Cancel();
     }
@@ -366,15 +348,15 @@ public partial class MainWindow : Window
         using var control = new CancellationTokenSource();
         syncing = control;
         bool Current() => syncing == control && !control.IsCancellationRequested && !closing;
-        FolderCard.IsEnabled = false;
+        Dashboard.FolderCard.IsEnabled = false;
         bool reconnect = false;
         bool connected = false;
         string? loginError = null;
-        SyncNow.IsEnabled = StartStop.IsEnabled = OpenDrive.IsEnabled = false;
-        StartStop.Content = "断开云盘";
+        Dashboard.SyncNow.IsEnabled = Dashboard.StartStop.IsEnabled = OpenDrive.IsEnabled = false;
+        Dashboard.StartStop.Content = "断开云盘";
         ShowIssues([]);
         SetStatus("连接中", Busy);
-        SetStep("正在连接云盘", "正在准备本地占位文件…");
+        Dashboard.SetStep("正在连接云盘", "正在准备本地占位文件…");
 
         var activity = new Progress<string>(message =>
         {
@@ -384,17 +366,17 @@ public partial class MainWindow : Window
                 downloads++;
                 if (Status.Text == "已连接" && issues.Count == 0)
                 {
-                    ShowSummary();
+                    Dashboard.ShowSummary(itemCount, uploaded, downloads);
                     return;
                 }
             }
-            SetStep(message, $"本次运行已上传 {uploaded} 个，下载 {downloads} 个");
+            Dashboard.SetStep(message, $"本次运行已上传 {uploaded} 个，下载 {downloads} 个");
         });
         void Verifying(string message) => Dispatcher.InvokeAsync(() =>
         {
             if (!Current()) return;
             SetStatus("验证登录中", Warning);
-            SetStep("正在重新验证登录", message);
+            Dashboard.SetStep("正在重新验证登录", message);
         });
         if (account is XiaomiDrive client) client.VerificationStatus += Verifying;
         MountedDrive? session = null;
@@ -413,16 +395,16 @@ public partial class MainWindow : Window
             saved = parent;
             if (account is XiaomiDrive cloud) SaveSession(cloud, parent);
             connected = true;
-            FolderCard.IsEnabled = true;
+            Dashboard.FolderCard.IsEnabled = true;
             control.Token.ThrowIfCancellationRequested();
             mounted = session;
-            StartStop.IsEnabled = OpenDrive.IsEnabled = SyncNow.IsEnabled = true;
+            Dashboard.StartStop.IsEnabled = OpenDrive.IsEnabled = Dashboard.SyncNow.IsEnabled = true;
             SetStatus("已连接", Ok);
-            SetStep("正在读取云端目录", "仅加载文件信息，打开时按需下载。");
+            Dashboard.SetStep("正在读取云端目录", "仅加载文件信息，打开时按需下载。");
             runner = new SyncRunner(session, session.Root);
             var progress = new Progress<SyncProgress>(p =>
             {
-                if (Current()) SetStep($"正在核对第 {p.Scanned} 项", p.RelativePath);
+                if (Current()) Dashboard.SetStep($"正在核对第 {p.Scanned} 项", p.RelativePath);
             });
             var completed = new Progress<SyncResult>(r =>
             {
@@ -431,21 +413,21 @@ public partial class MainWindow : Window
                 if (r.FullScan) itemCount = r.Scanned;
                 if (issues.Count != 0 || r.Issues.Count != 0) ShowIssues(r.Issues);
                 SetStatus(issues.Count > 0 ? "部分未同步" : "已连接", issues.Count > 0 ? Warning : Ok);
-                if (issues.Count == 0) ShowSummary();
-                else SetStep("有未同步项目", $"上次全盘核对 {itemCount} 项，{issues.Count} 项未同步");
+                if (issues.Count == 0) Dashboard.ShowSummary(itemCount, uploaded, downloads);
+                else Dashboard.SetStep("有未同步项目", $"上次全盘核对 {itemCount} 项，{issues.Count} 项未同步");
             });
             var retrying = new Progress<string>(s =>
             {
                 if (!Current()) return;
                 SetStatus("等待重试", Warning);
-                SetStep("暂时无法同步", s);
+                Dashboard.SetStep("暂时无法同步", s);
             });
             await runner.RunAsync(progress, completed, retrying, control.Token);
         }
         catch (OperationCanceledException) when (control.IsCancellationRequested)
         {
             SetStatus("已断开");
-            SetStep("云盘已断开", "重新连接后可继续访问云端文件。");
+            Dashboard.SetStep("云盘已断开", "重新连接后可继续访问云端文件。");
         }
         catch (CloudLoginRequiredException ex) { loginError = ex.Message; }
         catch (Exception ex)
@@ -453,7 +435,7 @@ public partial class MainWindow : Window
             if (closing) return;
             reconnect = true;
             SetStatus("连接失败", Warning);
-            SetStep("云盘连接已停止", Describe(ex));
+            Dashboard.SetStep("云盘连接已停止", Describe(ex));
             RestoreWindow();
         }
         finally
@@ -461,30 +443,30 @@ public partial class MainWindow : Window
             if (account is XiaomiDrive clientToDetach) clientToDetach.VerificationStatus -= Verifying;
             mounted = null;
             runner = null;
-            OpenDrive.IsEnabled = SyncNow.IsEnabled = StartStop.IsEnabled = false;
+            OpenDrive.IsEnabled = Dashboard.SyncNow.IsEnabled = Dashboard.StartStop.IsEnabled = false;
             try { if (session != null) await Task.Run(session.Dispose); }
-            catch (Exception ex) { SetStep("未能完全断开云盘", Describe(ex)); }
+            catch (Exception ex) { Dashboard.SetStep("未能完全断开云盘", Describe(ex)); }
             syncing = null;
-            FolderCard.IsEnabled = StartStop.IsEnabled = true;
+            Dashboard.FolderCard.IsEnabled = Dashboard.StartStop.IsEnabled = true;
             SignOut.IsEnabled = !switching;
-            StartStop.Content = "连接云盘";
+            Dashboard.StartStop.Content = "连接云盘";
         }
         if (!connected && reconnect && !closing && !control.IsCancellationRequested)
         {
-            string error = Detail.Text;
+            string error = Dashboard.Detail.Text;
             confirmed = fallback;
             if (fallback == null)
             {
                 ShowFolderPage();
                 PreviewFolder(parent);
-                FolderHint.ToolTip = FolderHint.Text = error;
+                Dashboard.FolderHint.ToolTip = Dashboard.FolderHint.Text = error;
             }
             else
             {
                 StartMount();
                 ShowFolderPage();
                 PreviewFolder(parent);
-                FolderHint.ToolTip = FolderHint.Text = "切换失败，正在重新连接原位置。" + error;
+                Dashboard.FolderHint.ToolTip = Dashboard.FolderHint.Text = "切换失败，正在重新连接原位置。" + error;
             }
         }
         if (loginError != null && !closing && !control.IsCancellationRequested)
@@ -504,7 +486,7 @@ public partial class MainWindow : Window
     private void ShowIssues(IReadOnlyList<SyncIssue> list)
     {
         issues = list;
-        Issues.Visibility = SyncPage.Visibility == Visibility.Visible && list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Issues.Visibility = Dashboard.SyncPage.Visibility == Visibility.Visible && list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         Issues.Content = $"{list.Count} 项未同步";
     }
 
@@ -517,15 +499,15 @@ public partial class MainWindow : Window
         try
         {
             if (issuesDialog.ShowDialog() != true || session == null ||
-                session != mounted || runner == null || !SyncNow.IsEnabled || closing) return;
+                session != mounted || runner == null || !Dashboard.SyncNow.IsEnabled || closing) return;
         }
         finally { issuesDialog = null; }
         session.RetryIssues(snapshot);
-        SetStep("正在尝试重新同步", "正在核对未同步的文件…");
+        Dashboard.SetStep("正在尝试重新同步", "正在核对未同步的文件…");
         runner.RequestFullSync();
     }
 
-    private void ResetLogin()
+    internal void ResetLogin()
     {
         if (drive is XiaomiDrive account)
         {
@@ -540,10 +522,11 @@ public partial class MainWindow : Window
         drive = null;
         folders = null;
         confirmed = null;
-        FolderPage.Visibility = Visibility.Collapsed;
+        selected = saved = "";
         ShowIssues([]);
+        OpenDrive.Visibility = SignOut.Visibility = Visibility.Collapsed;
+        DashboardHost.Child = null;
         LoginPage.Visibility = Visibility.Visible;
-        SyncPage.Visibility = SignOut.Visibility = Issues.Visibility = Visibility.Collapsed;
         SaveWarning.Visibility = Visibility.Collapsed;
     }
 
@@ -552,7 +535,7 @@ public partial class MainWindow : Window
         if (closing || drive == null) return;
         if (syncing != null)
         {
-            FolderCard.IsEnabled = SignOut.IsEnabled = false;
+            Dashboard.FolderCard.IsEnabled = SignOut.IsEnabled = false;
             StartStopClick(sender, e);
             if (active != null) await active;
             if (closing || drive == null) return;

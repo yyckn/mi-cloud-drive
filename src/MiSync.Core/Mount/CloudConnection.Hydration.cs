@@ -84,6 +84,11 @@ public sealed partial class CloudConnection
             await parallelism.WaitAsync(ct).ConfigureAwait(false);
             try
             {
+                // Linked tokens are cancelled one at a time. A worker that releases
+                // its slot during shutdown can otherwise start the next queued read
+                // before that read receives its own cancellation callback.
+                if (shutdown.IsCancellationRequested) throw new OperationCanceledException(ct);
+                ct.ThrowIfCancellationRequested();
                 Notify($"正在下载 {name}");
                 var path = Path.Combine(Path.GetTempPath(), $"misync-{Guid.NewGuid():N}.tmp");
                 using var staged = new StagingFile(path);
@@ -99,7 +104,7 @@ public sealed partial class CloudConnection
             }
             finally { parallelism.Release(); }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || shutdown.IsCancellationRequested)
         {
             Fail(request, Cancelled);
         }
@@ -111,8 +116,10 @@ public sealed partial class CloudConnection
         }
         finally
         {
-            pending.TryRemove(request, out _);
             source.Dispose();
+            pending.TryRemove(request, out _);
+            if (shutdown.IsCancellationRequested && pending.IsEmpty) drained.TrySetResult(true);
+            ReleaseWorkersIfIdle();
         }
     }
 

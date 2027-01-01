@@ -45,7 +45,6 @@ internal static class Program
     private static int Launch(string name)
     {
         var app = new App { PipeName = name };
-        app.InitializeComponent();
         return app.Run();
     }
 }

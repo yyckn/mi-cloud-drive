@@ -7,6 +7,12 @@ if (args is ["--measure", var count])
     return;
 }
 
+if (args is ["--measure-upload"])
+{
+    await UploadProbe.RunAsync();
+    return;
+}
+
 if (args is ["--check-sidebar"])
 {
     SidebarCheck.Run();
@@ -15,9 +21,18 @@ if (args is ["--check-sidebar"])
 
 if (args is ["--mount-test"])
 {
-    await CloudFilesTests.RunAsync();
-    await MountedDriveTests.RunAsync();
-    Console.WriteLine("Cloud Files tests passed.");
+    try
+    {
+        await CloudFilesTests.RunAsync();
+        await MountedDriveTests.RunAsync();
+        Console.WriteLine("Cloud Files tests passed.");
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"{ex.GetType().Name}: {ex.Message}");
+        Console.Error.WriteLine(ex.StackTrace);
+        Environment.ExitCode = 1;
+    }
     return;
 }
 

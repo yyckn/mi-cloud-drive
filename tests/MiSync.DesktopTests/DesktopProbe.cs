@@ -59,6 +59,11 @@ internal static class DesktopProbe
             await rendered.Task;
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             var first = (DateTime.UtcNow - started).TotalMilliseconds;
+            if (mode == "--soak")
+            {
+                await SoakAsync(window, process, int.Parse(arg));
+                return;
+            }
             if (mode == "--capture")
             {
                 Directory.CreateDirectory(arg);
@@ -66,6 +71,26 @@ internal static class DesktopProbe
                 return;
             }
 
+            // Also measure time to the entire signed-in visual tree so deferred
+            // settings construction cannot be counted as a free first-frame win.
+            double ready = 0, transition = 0;
+            if (mode == "--measure-ready")
+            {
+                clock.Restart();
+                var home = Path.Combine(Path.GetTempPath(), "MiSync-preview-" + Guid.NewGuid().ToString("N"));
+                window.ShowSync(new NoNetwork(), home);
+                window.Dashboard.FolderActions.Visibility = Visibility.Collapsed;
+                window.Dashboard.DeleteNotice.Visibility = Visibility.Visible;
+                window.Dashboard.SyncPage.Visibility = Visibility.Visible;
+                window.OpenDrive.IsEnabled = window.Dashboard.StartStop.IsEnabled = true;
+                window.Dashboard.AutoStart.IsChecked = true;
+                window.UpdateLayout();
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                transition = clock.Elapsed.TotalMilliseconds;
+                ready = (DateTime.UtcNow - started).TotalMilliseconds;
+                if (!window.OpenDrive.IsVisible || !window.Dashboard.SyncPage.IsVisible)
+                    throw new InvalidOperationException("Incomplete dashboard");
+            }
             await Task.Delay(300);
             process.Refresh();
             var priv = process.PrivateMemorySize64;
@@ -83,7 +108,7 @@ internal static class DesktopProbe
             dialog.Close();
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
             {
-                init, tray, trayPrivate, first, priv, ws, dialogMs, opened, retained, count = problems.Length
+                init, tray, trayPrivate, first, ready, transition, priv, ws, dialogMs, opened, retained, count = problems.Length
             }));
         }
         finally
@@ -91,6 +116,52 @@ internal static class DesktopProbe
             window.EndSession();
             window.Close();
         }
+    }
+
+    private static async Task SoakAsync(MainWindow window, Process process, int iterations)
+    {
+        if (iterations is < 10 or > 500) throw new ArgumentOutOfRangeException(nameof(iterations));
+        var issues = Problems(1000);
+        var dialogs = new List<WeakReference>();
+        var pages = new List<WeakReference>();
+        var measurements = new List<object>();
+        for (int i = -5; i < iterations; i++)
+        {
+            window.ShowSync(new NoNetwork(), Path.Combine(Path.GetTempPath(), "MiSync-soak-" + Guid.NewGuid()));
+            window.Dashboard.SyncPage.Visibility = Visibility.Visible;
+            window.Dashboard.ShowSummary(1000, 1, 2);
+            pages.Add(new WeakReference(window.Dashboard));
+            dialogs.Add(await OpenAndCloseAsync(window, issues));
+            window.ResetLogin();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if ((i + 1) % 10 != 0 && i != iterations - 1) continue;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            long heap = GC.GetTotalMemory(true);
+            process.Refresh();
+            measurements.Add(new { cycles = i + 1, heap, handles = process.HandleCount,
+                priv = process.PrivateMemorySize64, alive = dialogs.Count(x => x.IsAlive), pages = pages.Count(x => x.IsAlive) });
+        }
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(measurements));
+        if (pages.Take(pages.Count - 2).Any(x => x.IsAlive))
+            throw new InvalidOperationException("Signed-out settings retained beyond the last two dispatcher cycles");
+        if (dialogs.Take(dialogs.Count - 2).Any(x => x.IsAlive))
+            throw new InvalidOperationException("Closed dialog retained beyond the last two dispatcher cycles");
+    }
+
+    private static async Task<WeakReference> OpenAndCloseAsync(MainWindow window, SyncIssue[] issues)
+    {
+        var dialog = new IssuesDialog(window, issues);
+        Show(dialog);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        dialog.Files.ScrollIntoView(issues[issues.Length - 1]);
+        dialog.Files.UpdateLayout();
+        if (dialog.Files.ItemContainerGenerator.ContainerFromIndex(issues.Length - 1) == null)
+            throw new InvalidOperationException("Failed to reach the final issue");
+        var reference = new WeakReference(dialog);
+        dialog.Close();
+        return reference;
     }
 
     private static async Task CaptureAsync(MainWindow window, string folder)
@@ -115,26 +186,29 @@ internal static class DesktopProbe
         await Capture(window, "login");
         var home = Path.Combine(Path.GetTempPath(), "MiSync-preview-" + Guid.NewGuid().ToString("N"));
         window.ShowSync(new NoNetwork(), home);
-        window.ParentPath.Text = @"D:\云端资料";
-        window.FolderPreview.Text = @"实际路径  D:\云端资料\MiSync\Drives\示例账号\小米云盘";
+        window.Dashboard.ParentPath.Text = @"D:\云端资料";
+        window.Dashboard.FolderPreview.Text = @"实际路径  D:\云端资料\MiSync\Drives\示例账号\小米云盘";
         await Capture(window, "folder");
-        window.FolderActions.Visibility = Visibility.Collapsed;
-        window.DeleteNotice.Visibility = Visibility.Visible;
-        window.SyncPage.Visibility = Visibility.Visible;
-        window.OpenDrive.IsEnabled = window.StartStop.IsEnabled = true;
-        window.AutoStart.IsChecked = true;
+        window.Dashboard.FolderActions.Visibility = Visibility.Collapsed;
+        window.Dashboard.DeleteNotice.Visibility = Visibility.Visible;
+        window.Dashboard.SyncPage.Visibility = Visibility.Visible;
+        window.OpenDrive.IsEnabled = window.Dashboard.StartStop.IsEnabled = true;
+        window.Dashboard.AutoStart.IsChecked = true;
         window.Status.Text = "已连接";
         window.StatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "SystemFillColorSuccessBrush");
-        window.Step.Text = "云盘已就绪";
-        window.Detail.Text = "12秒前 已同步 1023 项，上传了 5 个文件，下载了 2 个文件";
+        window.Dashboard.Step.Text = "云盘已就绪";
+        window.Dashboard.Detail.Text = "12秒前 已同步 1023 项，上传了 5 个文件，下载了 2 个文件";
         await Capture(window, "dashboard");
         window.Issues.Content = "3 项未同步";
         window.Issues.Visibility = Visibility.Visible;
         window.Status.Text = "部分未同步";
         window.StatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "SystemFillColorCautionBrush");
-        window.Step.Text = "有未同步项目";
-        window.Detail.Text = "上次全盘核对 1023 项，3 项未同步";
-        var dialog = new IssuesDialog(window, Problems(3));
+        window.Dashboard.Step.Text = "有未同步项目";
+        window.Dashboard.Detail.Text = "上次全盘核对 1023 项，3 项未同步";
+        var sample = Problems(3);
+        sample[0] = sample[0] with { Message = "本地内容不完整。请从原位置或云盘「最近删除」恢复，再刷新。" };
+        sample[2] = sample[2] with { Message = "本地和云端内容冲突，已保留两端版本。请将本地文件另存为新名称。" };
+        var dialog = new IssuesDialog(window, sample);
         Show(dialog);
         await Capture(dialog, "issues");
         dialog.Close();

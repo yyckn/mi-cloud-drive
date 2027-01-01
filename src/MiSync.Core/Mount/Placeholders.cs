@@ -96,11 +96,11 @@ public static unsafe class Placeholders
 
     // One handle for both the reparse check and identity. Only the two "not found"
     // errors mean absent: a sharing violation or access denial must not cause a write.
-    internal static PlaceholderInfo? InspectIfPresent(string path, out bool directory)
+    internal static PlaceholderInfo? InspectIfPresent(string path, out bool directory, string? expectedId = null)
     {
         using var handle = CreateFileW(path, ReadAttributes, FileShare.ReadWrite | FileShare.Delete,
             0, 3, OpenReparsePoint | BackupSemantics, 0);
-        if (!handle.IsInvalid) return Read(handle, out directory);
+        if (!handle.IsInvalid) return Read(handle, out directory, expectedId);
         int error = Marshal.GetLastWin32Error();
         if (error is not (2 or 3)) throw OpenFailure(error);
         directory = false;
@@ -140,7 +140,7 @@ public static unsafe class Placeholders
                     hash.AppendData(buffer, 0, size);
                 }
             }
-            finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
             if (input.Length != item.Size || !string.Equals(Convert.ToHexString(hash.GetHashAndReset()),
                 item.Sha1, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("文件与云端版本不一致，已取消释放空间。");
@@ -234,15 +234,15 @@ public static unsafe class Placeholders
     private static IOException OpenFailure(int error) =>
         new($"无法打开本地项目。{new Win32Exception(error).Message}", error);
 
-    private static PlaceholderInfo Read(SafeFileHandle handle, out bool directory)
+    private static PlaceholderInfo Read(SafeFileHandle handle, out bool directory, string? expectedId = null)
     {
         const int FileAttributeTagInfo = 9;
         if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, out var tag, (uint)sizeof(AttributeTag)))
             throw new IOException(new Win32Exception(Marshal.GetLastWin32Error()).Message);
-        directory = tag.Attributes.HasFlag(FileAttributes.Directory);
+        directory = (tag.Attributes & FileAttributes.Directory) != 0;
         uint state = CfGetPlaceholderStateFromAttributeTag(tag.Attributes, tag.Tag);
         if (state == uint.MaxValue || (state & StateSyncRoot) != 0 ||
-            ((state & StatePlaceholder) == 0 && tag.Attributes.HasFlag(FileAttributes.ReparsePoint)))
+            ((state & StatePlaceholder) == 0 && (tag.Attributes & FileAttributes.ReparsePoint) != 0))
             throw new IOException("不支持同步根目录、链接或其他类型的重解析点。");
         if ((state & StatePlaceholder) == 0) return new(false, false, false, null);
 
@@ -254,9 +254,24 @@ public static unsafe class Placeholders
         var basic = (BasicInfo*)buffer;
         if (length < header || basic->IdentityLength > MaxIdentity || header + basic->IdentityLength > length)
             throw new IOException("占位符标识长度异常。");
-        string? id = basic->IdentityLength == 0 ? null : Utf8.GetString(buffer + header, (int)basic->IdentityLength);
+        string? id = Identity(buffer + header, (int)basic->IdentityLength, expectedId);
         return new(true, basic->InSync == 1, (state & StatePartial) != 0, id)
             { ReleaseRequested = basic->PinState == 2 };
+    }
+
+    // IDs supplied by the service are ASCII. An exact byte match reuses the
+    // catalog string. Mismatches still go through the strict UTF-8 decoder.
+    private static string? Identity(byte* data, int length, string? expected)
+    {
+        if (length == 0) return null;
+        if (expected != null && expected.Length == length)
+        {
+            int i = 0;
+            while (i < length && data[i] < 128 && data[i] == expected[i]) i++;
+            if (i == length) return expected;
+        }
+        try { return Utf8.GetString(data, length); }
+        catch (DecoderFallbackException ex) { throw new IOException("占位符标识编码无效。", ex); }
     }
 
     private static void Check(int hr, string operation)

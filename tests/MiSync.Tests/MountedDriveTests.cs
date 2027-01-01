@@ -112,6 +112,30 @@ internal static class MountedDriveTests
                 "Retry uploaded an incomplete file");
             File.Delete(Path.Combine(drive.Root, renamed));
 
+            // Even if a pass runs between the two notifications, do not recycle
+            // the only copy of an online-only file.
+            File.Move(oldPath, Path.Combine(drive.Root, renamed));
+            changes.OnRestored(renamed);
+            Require((await drive.SyncAsync([renamed])).Issues.Count == 1, "Missing orphan");
+            changes.OnRemoved(Remote);
+            Check(await drive.SyncAsync([Remote]));
+            Require(store.Recycled == 0 && File.Exists(oldPath), "Late source delete recycled orphan");
+            File.Delete(Path.Combine(drive.Root, renamed));
+
+            // A server-side restore of the same ID makes a partial placeholder usable
+            // again without any upload. Never equate a new ID with the original.
+            store.Hide("0", Remote);
+            var gone = await drive.SyncAsync();
+            Require(gone.Issues.Count == 1 && !gone.Issues[0].CanRetryUpload, "Offered partial re-upload");
+            store.Restore("0", first with { Id = "different" });
+            Require((await drive.SyncAsync()).Issues.Count == 1 && Placeholders.Inspect(oldPath).Identity == first.Id,
+                "A different cloud file replaced the placeholder");
+            store.Restore("0", first);
+            Check(await drive.SyncAsync());
+            await ReadFromExplorerAsync(oldPath, "same content");
+            Require(store.Uploads == 0 && store.Recycled == 0, "Restore triggered a mutation");
+            Console.WriteLine("PASS split-event orphan, different-ID protection and same-ID restore");
+
             var moved = Path.Combine("target", Child);
             File.Move(otherPath, Path.Combine(drive.Root, moved));
             changes.OnRestored(moved); // Reverse order must be paired before recycling.
@@ -420,6 +444,8 @@ internal static class MountedDriveTests
             Interlocked.Increment(ref Recycled);
             return Task.CompletedTask;
         }
+        public void Hide(string parent, string name) => files.Remove((parent, name));
+        public void Restore(string parent, DriveItem item) => files[(parent, item.Name)] = item;
         public string Folder(string name) => files[("0", name)].Id;
         public string Read(string parent, string name) => text[files[(parent, name)].Id];
         public DriveItem Write(string parent, string name, string value)
